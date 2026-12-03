@@ -62,9 +62,7 @@ func targets(cfg *config.Config, allocs map[string]alloc.Alloc) []target {
 	// 経路と計測基盤。アプリには属さないが、資源は食う。
 	for _, unit := range []string{
 		"yunirun-haproxy.service", "yunirun-prometheus.service",
-		"yunirun-loki.service", "yunirun-alloy.service",
-		"yunirun-grafana.service", "yunirun-tempo.service",
-		"yunirun-node.service",
+		"yunirun-grafana.service", "yunirun-node.service",
 	} {
 		out = append(out, target{
 			Kind: "platform", Unit: unit, Dir: system.SystemUnitPath(unit),

@@ -145,11 +145,11 @@ in
     observability = lib.mkOption {
       default = { };
       description = ''
-        計測基盤 (メトリクス・ログ・可視化) を立てるかどうか。
+        計測基盤 (メトリクス・可視化・アラート) を立てるかどうか。
 
         yunirun が管理する付帯コンテナとして立てる。取り込み対象は HAProxy の
         exporter で、そこに全アプリの応答が集まっているため、アプリ側に計装を
-        足さずに済む。ログは journald を読むので、こちらもアプリ側の変更が要らない。
+        足さずに済む。ログとトレースは yuniview に移行済み。
 
         どれも 127.0.0.1 にだけ bind する。外から見るときは ssh のポート転送を使う。
       '';
@@ -159,7 +159,7 @@ in
           dir = lib.mkOption {
             type = lib.types.path;
             default = "/var/lib/yunirun-obs";
-            description = "メトリクスとログの置き場所。";
+            description = "メトリクスの置き場所。";
           };
           alertWebhook = lib.mkOption {
             type = lib.types.str;
@@ -174,14 +174,11 @@ in
           retention = lib.mkOption {
             type = lib.types.str;
             default = "30d";
-            description = "メトリクスとログの保持期間。";
+            description = "メトリクスの保持期間。";
           };
           prometheusImage = lib.mkOption { type = lib.types.str; default = ""; description = "空なら yunirun の既定値。"; };
-          lokiImage = lib.mkOption { type = lib.types.str; default = ""; description = "空なら yunirun の既定値。"; };
-          alloyImage = lib.mkOption { type = lib.types.str; default = ""; description = "空なら yunirun の既定値。"; };
           grafanaImage = lib.mkOption { type = lib.types.str; default = ""; description = "空なら yunirun の既定値。"; };
           nodeImage = lib.mkOption { type = lib.types.str; default = ""; description = "空なら yunirun の既定値。"; };
-          tempoImage = lib.mkOption { type = lib.types.str; default = ""; description = "空なら yunirun の既定値。"; };
         };
       };
     };

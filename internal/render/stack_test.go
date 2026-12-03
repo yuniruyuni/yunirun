@@ -5,14 +5,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/yuniruyuni/yunirun/internal/manifest"
 )
 
 func spec() StackSpec {
 	return StackSpec{
 		Dir: "/var/lib/yunirun-obs", ConfDir: "/etc/yunirun",
-		PrometheusImage: "p", LokiImage: "l", AlloyImage: "a", GrafanaImage: "g",
+		PrometheusImage: "p", GrafanaImage: "g", NodeImage: "n",
 		Retention: "30d",
 	}
 }
@@ -53,17 +51,10 @@ func TestNothingInTheStackListensOutsideLoopback(t *testing.T) {
 //
 // 読むだけの場所は対象外。むしろ :U を付けてはいけない。所有者を書き手から
 // 奪うことになる (指標の置き場は root が書いて node exporter が読む)。
-//
-// トレースの口も対象外。あちらはアプリのグループで共有するので、:U で
-// Tempo の uid に付け替えると他が繋げなくなる。
 func TestStackDataVolumesAreChownedToTheContainerUser(t *testing.T) {
-	sock := spec().TraceSocketDir()
 	for name, unit := range spec().StackUnits() {
 		for _, line := range strings.Split(unit, "\n") {
 			if !strings.HasPrefix(line, "Volume=/var/lib/yunirun-obs/") {
-				continue
-			}
-			if strings.HasPrefix(line, "Volume="+sock+":") {
 				continue
 			}
 			if strings.HasSuffix(line, ":ro") {
@@ -90,54 +81,13 @@ func TestReadOnlyStackVolumesAreNotChowned(t *testing.T) {
 	}
 }
 
-// journal は root しか読めない。image の既定ユーザのままだと開けず、ログが
-// 1 行も入らないまま「動いている」ように見える。
-func TestAlloyRunsAsRootBecauseTheJournalIsRootOnly(t *testing.T) {
-	got := spec().StackUnits()["yunirun-alloy.container"]
-	if !strings.Contains(got, "User=0:0") {
-		t.Fatalf("root で動かしていない:\n%s", got)
-	}
-	if !strings.Contains(got, "Volume=/var/log/journal:/var/log/journal:ro") {
-		t.Fatalf("journal を渡していない:\n%s", got)
-	}
-}
-
-// 保持期間は 1 か所の指定で両方に効いてほしい。片方だけ伸ばすと、ログは
-// あるのにメトリクスが無いといった噛み合わない状態になる。
-func TestRetentionAppliesToBothMetricsAndLogs(t *testing.T) {
+// 保持期間はメトリクスに効いてほしい。
+func TestRetentionAppliesToMetrics(t *testing.T) {
 	s := spec()
 	s.Retention = "7d"
-	if !strings.Contains(s.LokiConfig(), "retention_period: 7d") {
-		t.Fatal("ログ側に効いていない")
-	}
 	if !strings.Contains(s.StackUnits()["yunirun-prometheus.container"],
 		"--storage.tsdb.retention.time=7d") {
 		t.Fatal("メトリクス側に効いていない")
-	}
-}
-
-// アプリは rootless のユーザ unit で動く。system unit のフィールドしか見ないと、
-// 全アプリのログが user@<uid>.service という 1 つの塊になり、アプリごとに
-// 引けない。rootless の podman は CONTAINER_NAME も載せない。
-func TestAlloyLabelsRootlessAppLogsPerApp(t *testing.T) {
-	got := spec().AlloyConfig()
-	if !strings.Contains(got, "__journal__systemd_user_unit") {
-		t.Fatalf("ユーザ unit を見ていない:\n%s", got)
-	}
-	// 空で上書きするとラベルごと消える。どの規則にも regex の番人が要る。
-	n := strings.Count(got, `source_labels`)
-	if g := strings.Count(got, `regex         = "(.+)`); g != n {
-		t.Fatalf("regex の番人が足りない: source_labels=%d regex=%d\n%s", n, g, got)
-	}
-}
-
-// システム unit より後に置かないと、アプリのログが user@<uid>.service のまま残る。
-func TestAlloyPrefersTheUserUnitOverTheSystemUnit(t *testing.T) {
-	got := spec().AlloyConfig()
-	sys := strings.Index(got, "__journal__systemd_unit")
-	usr := strings.Index(got, "__journal__systemd_user_unit")
-	if sys < 0 || usr < 0 || usr < sys {
-		t.Fatalf("ユーザ unit がシステム unit より前にある:\n%s", got)
 	}
 }
 
@@ -211,10 +161,8 @@ func TestDatasourcesAreReplacedSoPinningTheUidCannotBreakStartup(t *testing.T) {
 	if add < del {
 		t.Fatalf("消すより先に入れている:\n%s", got)
 	}
-	for _, n := range []string{"Prometheus", "Loki"} {
-		if !strings.Contains(got[del:add], "name: "+n) {
-			t.Fatalf("%s を消していない:\n%s", n, got)
-		}
+	if !strings.Contains(got[del:add], "name: Prometheus") {
+		t.Fatalf("Prometheus を消していない:\n%s", got)
 	}
 }
 
@@ -330,7 +278,7 @@ func TestEveryStackUnitWatchesTheConfigItIsGiven(t *testing.T) {
 			src := "/etc/yunirun/" + strings.SplitN(v, ":", 2)[0]
 			// ディレクトリを渡しているものは中身が動き続けるので対象外。
 			if !strings.HasSuffix(src, ".yml") && !strings.HasSuffix(src, ".yaml") &&
-				!strings.HasSuffix(src, ".alloy") && !strings.HasSuffix(src, ".cfg") {
+				!strings.HasSuffix(src, ".cfg") {
 				continue
 			}
 			if !slices.Contains(watched, src) {
@@ -340,58 +288,6 @@ func TestEveryStackUnitWatchesTheConfigItIsGiven(t *testing.T) {
 	}
 }
 
-// トレースの口には認証が無い。誰でも繋げると偽のスパンを流し込める。
-// DB のソケットは誰でも繋げるが、あちらは PostgreSQL がパスワードで認証する。
-func TestTraceSocketIsSharedByGroupNotByEveryone(t *testing.T) {
-	u := spec().StackUnits()["yunirun-tempo.container"]
-	if strings.Contains(u, spec().TraceSocketDir()+":"+"/run/tempo:U") {
-		t.Fatal("ソケット領域を Tempo の uid に付け替えている (他が繋げなくなる)")
-	}
-	if TraceGroup == "" {
-		t.Fatal("共有するグループが決まっていない")
-	}
-}
-
-// ユーザ名前空間の中では補助グループがそのまま見えない。keep-groups が無いと
-// グループで守ったソケットに繋げない (実測で確認済み)。
-func TestAppsKeepTheirHostGroupsSoTheyCanReachTheSocket(t *testing.T) {
-	a := App{Name: "post", TraceSockDir: "/var/lib/yunirun-obs/tempo-sock", Manifest: &manifest.Manifest{}}
-	got := ContainerUnit(a, "blue")
-	for _, want := range []string{
-		"GroupAdd=keep-groups",
-		"Environment=OTEL_EXPORTER_OTLP_ENDPOINT=unix:///run/tempo/otlp.sock",
-		// 指定しないと gRPC が TLS を試みて WRONG_VERSION_NUMBER で落ちる。
-		"Environment=OTEL_EXPORTER_OTLP_INSECURE=true",
-		"Environment=OTEL_SERVICE_NAME=post",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("%s が無い:\n%s", want, got)
-		}
-	}
-}
-
-// 単機構成では接続先が空のままになり、Tempo 自身が「推測した」と警告を出した
-// うえで問い合わせに失敗し続ける。明示すると出なくなる (実測で確認済み)。
-func TestTempoIsToldWhereItsOwnPartsAre(t *testing.T) {
-	got := spec().TempoConfig()
-	if !strings.Contains(got, "frontend_address: 127.0.0.1:9095") {
-		t.Fatalf("接続先を明示していない:\n%s", got)
-	}
-}
-
-// 全アドレスで待ち受けると公開 IP でも受けることになる。ホストの
-// ネットワークを使うので、既定のままだと外へ出てしまう。
-func TestTempoListensOnlyOnLoopback(t *testing.T) {
-	got := spec().TempoConfig()
-	for _, want := range []string{
-		"http_listen_address: 127.0.0.1",
-		"grpc_listen_address: 127.0.0.1",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("%s が無い:\n%s", want, got)
-		}
-	}
-}
 
 // unit が渡す先はすべて converge が作っていないと、podman が
 // "statfs ...: no such file or directory" で起動できない (実際に踏んだ)。
@@ -419,17 +315,6 @@ func TestEveryDataVolumeTheUnitsMountIsListedForCreation(t *testing.T) {
 	}
 }
 
-// 置き場所をグループで守るので、作る側 (Tempo) も入れないとソケットを
-// 作れない。実際に踏んだ: ディレクトリが root:yunirun-trace 2770 で、
-// Tempo は uid 10001。所属していないので書けなかった。
-func TestTempoIsInTheGroupThatGuardsItsOwnSocket(t *testing.T) {
-	s := spec()
-	s.TraceGID = 983
-	u := s.StackUnits()["yunirun-tempo.container"]
-	if !strings.Contains(u, "GroupAdd=983") {
-		t.Fatalf("グループに入れていない:\n%s", u)
-	}
-}
 
 // 見張る対象が増えたことを固定する。規則が減っていることに気づけないと、
 // 「見ているつもりで見ていない」状態に戻る。
@@ -476,14 +361,6 @@ func TestBackupAlertWatchesAbsenceOfSuccessNotFailure(t *testing.T) {
 // 置き場のファイルが 1 つ壊れると、その系列だけが黙って消える。他の系列が
 // 健在なら無データにもならないので、見張っているつもりの値が欠けたまま
 // 何事も無いように見える。実際に HELP の文言の食い違いで踏んだ。
-// コンテナの stderr は journald が一律 err として受ける。既定の info のままだと
-// 1 日 6,000 行を超える info が err として積み上がり、本物の異常が埋もれる。
-func TestTempoDoesNotLogAtInfo(t *testing.T) {
-	cfg := spec().TempoConfig()
-	if !strings.Contains(cfg, "log_level: warn") {
-		t.Errorf("log_level が絞られていない:\n%s", cfg)
-	}
-}
 
 func TestBrokenTextfileIsItselfAnAlert(t *testing.T) {
 	r := ruleByUID(t, "yunirun-textfile-broken")

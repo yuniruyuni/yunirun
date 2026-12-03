@@ -77,16 +77,6 @@ func runConverge(ctx context.Context, args []string) error {
 	// スキップしたアプリを HAProxy から外さないのも意図的。外すと現に動いている
 	// コンテナへの経路が切れて停止する。宣言が読めないことと、既に動いている
 	// ものを止めてよいことは別。
-	// トレースの口を共有するグループは、アプリより先に作る。
-	//
-	// 各アプリのユーザをこのグループへ入れるので、アプリの収束より後に作ると
-	// 「そんなグループは無い」で全アプリが失敗する (実際に踏んだ)。
-	if cfg.Observability.Enable {
-		if err := system.EnsureSharedGroup(ctx, r, render.TraceGroup); err != nil {
-			return err
-		}
-	}
-
 	var apps []render.App
 	var failed []error
 	for _, name := range cfg.Names() {
@@ -302,31 +292,6 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 		LocalTag: "localhost/" + name + ":current",
 	}
 
-	// 計測基盤を立てているときだけトレースの口を渡す。無いのに渡すと、
-	// 存在しない場所を mount しようとして unit が起動できなくなる。
-	if cfg.Observability.Enable {
-		ra.TraceSockDir = cfg.Observability.TraceSocketDir()
-		// ソケットはグループで守ってある。所属していないと繋げない。
-		//
-		// 足したときはユーザの systemd インスタンスを入れ直す。補助グループは
-		// プロセスの起動時に決まるので、動き続けているインスタンスは新しい
-		// 所属を持たず、配下のコンテナも持てない。
-		if _, err := system.AddToGroup(ctx, r, user, render.TraceGroup); err != nil {
-			return render.App{}, err
-		}
-		// 足したかどうかではなく、動いているものが実際に持っているかを見る。
-		// 「足したときだけ」にすると、設定を足した後の収束で「もう足してある」
-		// と判定され、動いているプロセスは古い所属のまま残る。
-		gid, err := system.GroupGID(render.TraceGroup)
-		if err != nil {
-			return render.App{}, err
-		}
-		if !system.UserInstanceHasGroup(ctx, r, a.UID, gid) {
-			if err := system.RestartUserInstance(ctx, r, a.UID); err != nil {
-				return render.App{}, err
-			}
-		}
-	}
 	if m.App.Database {
 		ra.DBName = names.Database
 		ra.DBUser = names.App
@@ -793,13 +758,6 @@ func convergeObservability(ctx context.Context, r system.Runner, cfg *config.Con
 		return nil
 	}
 	spec := cfg.Observability.Spec(confDir)
-	// Tempo 自身もグループへ入れる。置き場所をグループで守るので、作る側が
-	// 所属していないとソケットを作れない。
-	gid, err := system.GroupGID(render.TraceGroup)
-	if err != nil {
-		return err
-	}
-	spec.TraceGID = gid
 
 	// 世界読み取り可能にする。中に秘密は無く、各コンテナが別々の非 root
 	// ユーザで読むため。
@@ -810,17 +768,6 @@ func convergeObservability(ctx context.Context, r system.Runner, cfg *config.Con
 		if _, err := writeIfChanged(filepath.Join(confDir, name), []byte(body)); err != nil {
 			return err
 		}
-	}
-	// setgid を付ける。Tempo が作るソケットにこのグループを継がせるため。
-	sockDir := spec.TraceSocketDir()
-	if err := os.MkdirAll(sockDir, 0o2770); err != nil {
-		return err
-	}
-	if err := system.Chgrp(sockDir, render.TraceGroup); err != nil {
-		return err
-	}
-	if err := os.Chmod(sockDir, os.ModeSetgid|0o770); err != nil {
-		return err
 	}
 
 	// ダッシュボードは別のディレクトリへ。Grafana は「ダッシュボードだけが
@@ -838,24 +785,7 @@ func convergeObservability(ctx context.Context, r system.Runner, cfg *config.Con
 	// データの置き場所。中身は :U で各コンテナのユーザへ渡る。
 	// 一覧は render 側に置いてある。unit の Volume とずれると起動できない。
 	for _, d := range spec.StackDataDirs() {
-		if d == sockDir {
-			// ソケットの置き場所だけは権限が違う。上で作ってある。
-			continue
-		}
 		if err := os.MkdirAll(d, 0o755); err != nil {
-			return err
-		}
-	}
-
-	// 止まっているのに残っているソケットを消す。
-	//
-	// Unix ソケットのファイルは停止時に消えない。残ったまま起動しようとすると
-	// bind に失敗し、受信部が起動しないまま Tempo だけが動いているという
-	// 分かりにくい状態になる (実際に踏んだ)。
-	//
-	// 動いているときは触らない。動いているものから取り上げることになる。
-	if !containerRunning(ctx, r, "yunirun-tempo") {
-		if err := os.Remove(spec.HostTraceSocket()); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
@@ -875,12 +805,6 @@ func convergeObservability(ctx context.Context, r system.Runner, cfg *config.Con
 		if err := system.ApplySystemUnit(ctx, r, name, units[name], watch[name]...); err != nil {
 			return err
 		}
-	}
-
-	// ソケットは Tempo が作る。umask の都合で srwxr-xr-x になるので、
-	// グループで書けるように直す。生成を待たないと空振りする。
-	if err := system.ChmodWhenExists(spec.HostTraceSocket(), 0o660, 30); err != nil {
-		return fmt.Errorf("トレースの口を用意できません: %w", err)
 	}
 	return nil
 }
