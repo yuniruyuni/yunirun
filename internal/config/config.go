@@ -53,6 +53,13 @@ type Config struct {
 	// データを置くと名前を変えただけで消える。
 	DBDir string `json:"dbDir"`
 
+	// DataDir はアプリの永続領域 (yunirun.jsonc の app.data) を置く場所。
+	// 空なら既定値。
+	//
+	// ホームとは分ける。DB と同じく、ホームは rename や remove が捨てるので、
+	// そこに置くと名前を変えただけで消える。
+	DataDir string `json:"dataDir"`
+
 	// DBImage はアプリ専用 PostgreSQL の image。空なら既定値。
 	DBImage string `json:"dbImage"`
 
@@ -163,6 +170,19 @@ func (c *Config) DatabaseDir() string {
 		return c.DBDir
 	}
 	return "/var/lib/yunirun-db"
+}
+
+// DataRoot はアプリの永続領域を並べる場所を返す。
+func (c *Config) DataRoot() string {
+	if c.DataDir != "" {
+		return c.DataDir
+	}
+	return "/var/lib/yunirun-data"
+}
+
+// AppDataDir はアプリの永続領域の場所を返す。
+func (c *Config) AppDataDir(app string) string {
+	return filepath.Join(c.DataRoot(), app)
 }
 
 // EnvironmentDir は unit が読む env ファイルの置き場所を返す。

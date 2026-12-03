@@ -32,6 +32,10 @@ import (
 //
 // DB のパスワードを入れた金庫だけは移す。捨てても converge が作り直し
 // ALTER ROLE で DB 側を揃えるので壊れはしないが、無用な入れ替えを避ける。
+//
+// 永続領域 (app.data) も移す。こちらは捨てると戻せないうえ、置き去りに
+// すると新しい名前で空の場所が作られ、ファイルが消えたように見える。
+// uid を引き継ぐので、移すだけで所有者もそのまま合う。
 func runRename(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("rename", flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultPath, "設定ファイル")
@@ -67,6 +71,13 @@ func runRename(ctx context.Context, args []string) error {
 	fromHome := filepath.Join(cfg.HomeDir(), from)
 	fromVault := filepath.Join(cfg.StateDir, "secrets", from)
 	toVault := filepath.Join(cfg.StateDir, "secrets", to)
+	fromData, toData := cfg.AppDataDir(from), cfg.AppDataDir(to)
+
+	// 移し先が既にあるなら何も触る前に断る。上書きも合流もできないので、
+	// 途中まで進めてから止まると旧名の資源だけが壊れた状態で残る。
+	if exists(fromData) && exists(toData) {
+		return fmt.Errorf("%s が既にあります。中身を確かめて片付けてから改名してください", toData)
+	}
 
 	if *dryRun {
 		fmt.Printf("%s -> %s (uid=%d frontend=%d を引き継ぐ)\n", from, to, a.UID, a.Frontend)
@@ -76,6 +87,9 @@ func runRename(ctx context.Context, args []string) error {
 		fmt.Printf("  /etc/subuid, /etc/subgid から %s の行を消す\n", fromUser)
 		if _, err := os.Stat(fromVault); err == nil {
 			fmt.Printf("  %s を %s へ移す\n", fromVault, toVault)
+		}
+		if exists(fromData) {
+			fmt.Printf("  %s を %s へ移す\n", fromData, toData)
 		}
 		fmt.Printf("  台帳の %s を %s にする\n", from, to)
 		return nil
@@ -124,7 +138,12 @@ func runRename(ctx context.Context, args []string) error {
 		}
 	}
 
-	// 6. 台帳。ここまで来て初めて名前が確定する。
+	// 6. 永続領域を移す。app.data を宣言していないアプリには無い。
+	if err := moveDataDir(fromData, toData); err != nil {
+		return err
+	}
+
+	// 7. 台帳。ここまで来て初めて名前が確定する。
 	if !l.Rename(from, to) {
 		return fmt.Errorf("台帳を更新できません")
 	}
@@ -138,6 +157,27 @@ func runRename(ctx context.Context, args []string) error {
 	fmt.Printf("  2. %s のリポジトリからデプロイする (image を取り直すため)\n", to)
 	fmt.Printf("     workflow の ssh 先も %s@ に直す\n", toUser)
 	return nil
+}
+
+// moveDataDir は永続領域を新しい名前へ移す。無ければ何もしない。
+//
+// 同じ場所の下での改名なので、中身の量に関係なく一瞬で終わる。
+func moveDataDir(from, to string) error {
+	if !exists(from) {
+		return nil
+	}
+	if exists(to) {
+		return fmt.Errorf("%s が既にあります", to)
+	}
+	if err := os.Rename(from, to); err != nil {
+		return fmt.Errorf("%s を移せません: %w", from, err)
+	}
+	return nil
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 // dropSubIDLines は /etc/subuid 形式のファイルから、指定した名前の行を消す。

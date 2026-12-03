@@ -148,6 +148,8 @@ func installDirs(cfg *config.Config) map[string]string {
 		cfg.HomesDir: "0755",
 		cfg.DBDir:    "0755",
 		cfg.EnvDir:   "0755",
+		// 各アプリの段は converge がアプリの uid 所有・0700 で作る。
+		cfg.DataRoot(): "0755",
 		// tmpfs。再起動で消えるのでここに規則が要る。
 		"/run/yunirun": "0755",
 		// root 側の Quadlet の置き場。

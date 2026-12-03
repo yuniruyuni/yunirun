@@ -438,3 +438,87 @@ func TestHAProxyUnitRunsInForegroundWithAMaster(t *testing.T) {
 		t.Fatalf("ホストのネットワークを使っていない:\n%s", got)
 	}
 }
+
+// 宣言していないアプリの unit は 1 バイトも変えない。変わると converge の
+// たびではなく、この変更を入れた最初の収束で全アプリが再起動する。
+func TestContainerUnitOmitsDataWhenUndeclared(t *testing.T) {
+	got := ContainerUnit(sample(), "blue")
+	if strings.Contains(got, ":/data") || strings.Contains(got, "DATA_DIR") {
+		t.Fatalf("宣言していないのに永続領域を渡している:\n%s", got)
+	}
+}
+
+// 入れ替えでファイルを失わないよう、blue と green が同じ場所を見る。
+func TestBothColorsMountTheSameDataDirectory(t *testing.T) {
+	a := sample()
+	a.DataDir = "/var/lib/yunirun-data/fighter"
+	for _, c := range Colors {
+		got := ContainerUnit(a, c)
+		for _, want := range []string{
+			"Volume=/var/lib/yunirun-data/fighter:/data\n",
+			"Environment=DATA_DIR=/data\n",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%s に %q が無い:\n%s", c, want, got)
+			}
+		}
+	}
+}
+
+// :U を付けると podman が起動のたびに中身を再帰的に chown する。ファイルが
+// 溜まるほど起動が遅くなり、入れ替えのたびに 2 回走る。読み取り専用にも
+// しない (アップロードを受ける場所なので)。
+func TestDataVolumeIsWritableAndNotChownedOnEveryStart(t *testing.T) {
+	a := sample()
+	a.DataDir = "/var/lib/yunirun-data/fighter"
+	got := ContainerUnit(a, "blue")
+	for _, line := range strings.Split(got, "\n") {
+		if !strings.HasPrefix(line, "Volume=/var/lib/yunirun-data/") {
+			continue
+		}
+		if line != "Volume=/var/lib/yunirun-data/fighter:/data" {
+			t.Fatalf("マウントに余計な指定が付いている: %s", line)
+		}
+	}
+}
+
+// 宣言で足されるのはマウントと DATA_DIR の 2 行だけ。他の行が動くと、
+// 宣言の有無で関係の無い挙動まで変わる。
+func TestDataAddsOnlyTheMountAndItsLocation(t *testing.T) {
+	without := ContainerUnit(sample(), "green")
+	a := sample()
+	a.DataDir = "/var/lib/yunirun-data/fighter"
+	with := ContainerUnit(a, "green")
+	stripped := strings.Replace(with,
+		"Volume=/var/lib/yunirun-data/fighter:/data\nEnvironment=DATA_DIR=/data\n", "", 1)
+	if stripped != without {
+		t.Fatalf("2 行以外も変わっている:\n--- 宣言なし\n%s\n--- 宣言あり\n%s", without, with)
+	}
+}
+
+// アプリ側が DATA_DIR を書いていても、実際のマウント先が勝つ。systemd は
+// 同じ名前なら後のものを採る。
+func TestDataDirOverridesTheAppEnv(t *testing.T) {
+	a := sample()
+	a.DataDir = "/var/lib/yunirun-data/fighter"
+	m, _ := manifest.Parse([]byte(`{"app":{"env":{"DATA_DIR":"/elsewhere"}}}`))
+	a.Manifest = m
+	got := ContainerUnit(a, "blue")
+	if strings.LastIndex(got, "DATA_DIR=/data") < strings.LastIndex(got, "DATA_DIR=/elsewhere") {
+		t.Fatalf("アプリの値が後に来ている:\n%s", got)
+	}
+}
+
+// 定期実行の片付けも同じ場所を見る。
+func TestWorkloadUnitMountsTheDataDirectory(t *testing.T) {
+	a := sample()
+	a.DataDir = "/var/lib/yunirun-data/fighter"
+	got := WorkloadUnit(a, "cleanup", WorkloadSpec{Image: "x", DBUser: "fighter_app"})
+	if !strings.Contains(got, "Volume=/var/lib/yunirun-data/fighter:/data\n") ||
+		!strings.Contains(got, "Environment=DATA_DIR=/data\n") {
+		t.Fatalf("永続領域を渡していない:\n%s", got)
+	}
+	if strings.Contains(WorkloadUnit(sample(), "cleanup", WorkloadSpec{Image: "x"}), "DATA_DIR") {
+		t.Fatal("宣言していないのに渡している")
+	}
+}

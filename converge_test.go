@@ -302,3 +302,96 @@ func max(a, b int) int {
 	}
 	return b
 }
+
+// 永続領域はホームの外に置く。ホームは rename や remove が捨てるので、
+// そこに置くと名前を変えただけでファイルが消える。DB と同じ理由。
+func TestDataDirIsOutsideTheHome(t *testing.T) {
+	cfg := &config.Config{StateDir: "/var/lib/yunirun"}
+	got := cfg.AppDataDir("drafts")
+	if got != "/var/lib/yunirun-data/drafts" {
+		t.Fatalf("既定の場所が違う: %s", got)
+	}
+	for _, other := range []string{cfg.HomeDir(), cfg.StateDir, cfg.DatabaseDir(), cfg.EnvironmentDir()} {
+		if strings.HasPrefix(got, other+"/") {
+			t.Fatalf("%s の中に置いている: %s", other, got)
+		}
+	}
+}
+
+// 最上段だけをアプリの uid に渡し、0700 にする。他のアプリから辿れない。
+func TestEnsureDataDirCreatesAPrivateDirectory(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "yunirun-data")
+	dir := filepath.Join(root, "drafts")
+	if err := ensureDataDir(root, dir, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("作られていない: %v", err)
+	}
+	if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("0700 のディレクトリになっていない: %v", fi.Mode())
+	}
+	// 並べる場所は辿れる必要がある。podman はアプリのユーザで mount する。
+	if fi, _ := os.Stat(root); fi.Mode().Perm() != 0o755 {
+		t.Fatalf("並べる場所が辿れない: %v", fi.Mode())
+	}
+}
+
+// 収束は何度走っても中身に触らない。消さないし、中のファイルの権限も
+// 合わせ直さない (中身の量だけ時間がかかるうえ、アプリが決めた権限を潰す)。
+func TestEnsureDataDirLeavesTheContentsAlone(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "yunirun-data")
+	dir := filepath.Join(root, "drafts")
+	if err := ensureDataDir(root, dir, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(dir, "upload.bin")
+	if err := os.WriteFile(f, []byte("x"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureDataDir(root, dir, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(f)
+	if err != nil {
+		t.Fatalf("中身が消えた: %v", err)
+	}
+	if fi.Mode().Perm() != 0o640 {
+		t.Fatalf("中身の権限を変えている: %v", fi.Mode())
+	}
+}
+
+// root として chown するので、リンクを辿って別の場所をアプリへ渡さない。
+func TestEnsureDataDirRefusesASymlink(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "yunirun-data")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "drafts")
+	if err := os.Symlink(base, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureDataDir(root, dir, os.Getuid(), os.Getgid()); err == nil {
+		t.Fatal("リンクを受け入れた")
+	}
+}
+
+// unit が Volume= に書く前に作る。無い場所を書くと podman が起動を断る。
+// 宣言から外しても消さない (収束の経路から消す操作を出さない)。
+func TestConvergeCreatesTheDataDirBeforeWritingUnits(t *testing.T) {
+	src, err := os.ReadFile("converge.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	i := strings.Index(s, "ensureDataDir(cfg.DataRoot()")
+	j := strings.Index(s, "system.WriteUnits(home")
+	if i < 0 || j < 0 || i > j {
+		t.Fatal("unit を書く前に永続領域を作っていない")
+	}
+	if strings.Contains(s, "RemoveAll(cfg.AppDataDir") {
+		t.Fatal("収束の経路で永続領域を消している")
+	}
+}

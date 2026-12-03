@@ -91,10 +91,12 @@ func usage() {
       アプリの名前を変える。root で実行する。
       割り当て (uid, ポート, subuid) は引き継ぐので、Cloudflare の ingress を
       直す必要がない。ホームは捨てるため、改名の後は各アプリのデプロイが要る。
+      永続領域 (app.data) は新しい名前へ移す。
 
-  yunirun remove [--drop-database] [--dry-run] <名前>
+  yunirun remove [--drop-database] [--drop-data] [--dry-run] <名前>
       アプリの実体を片付ける。root で実行する。先に宣言から外しておくこと。
       DB とロールは既定で残す。--drop-database を付けたときだけ落とす。
+      永続領域 (app.data) も既定で残す。--drop-data を付けたときだけ消す。
 
   yunirun databases
       DB を持つアプリの一覧を JSON で出す。バックアップなど外部の処理が

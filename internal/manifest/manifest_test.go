@@ -116,6 +116,31 @@ func TestDatabaseCanBeDeclared(t *testing.T) {
 	}
 }
 
+// 使わないアプリに永続領域を作ると、消し忘れた資源が溜まる。既定は
+// 「使わない」で、宣言しなければ生成物も変わらない。
+func TestDataIsOptOutByDefault(t *testing.T) {
+	m, err := Parse([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.App.Data {
+		t.Fatal("宣言していないのに永続領域を使うことになっている")
+	}
+}
+
+func TestDataCanBeDeclared(t *testing.T) {
+	m, err := Parse([]byte(`{
+		// アップロードされたファイルを置く
+		"app": { "data": true },
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.App.Data {
+		t.Fatal("宣言が反映されていない")
+	}
+}
+
 // 黙って捨てると、秘密を宣言しているつもりのアプリが環境変数の無いまま
 // 起動する。認証がなぜか失敗するという形でしか現れない。
 func TestRemovedDeclarationsAreRejectedNotIgnored(t *testing.T) {
