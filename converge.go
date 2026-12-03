@@ -334,6 +334,17 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 	if len(runtimeEnvVars) > 0 {
 		ra.EnvFile = runtimeEnv
 	}
+	// unit より先に作る。無い場所を Volume= に書くと podman が起動を断る。
+	//
+	// 宣言から外しても消さない。中身はアプリの利用者が置いたもので、消す
+	// 判断は中身を見てからでないとできない (DB と同じ扱い)。
+	if m.App.Data {
+		dir := cfg.AppDataDir(name)
+		if err := ensureDataDir(cfg.DataRoot(), dir, a.UID, a.GID); err != nil {
+			return render.App{}, err
+		}
+		ra.DataDir = dir
+	}
 
 	units := map[string]string{}
 	var timers []string
@@ -493,6 +504,37 @@ func ensureEnvDir(cfg *config.Config, app string) error {
 		return err
 	}
 	return os.Chmod(d, 0o755)
+}
+
+// ensureDataDir はアプリの永続領域を作り、最上段だけをアプリの uid に渡す。
+//
+// 中身へは降りない。rootless ではコンテナの root がアプリの uid に写るので、
+// コンテナが作るものは最初からその uid 所有になる。再帰的に合わせ直すと
+// 収束のたびに中身の量だけ時間がかかる。
+//
+// 並べる場所は root 所有のままにする。アプリのユーザが他のアプリの名前で
+// ディレクトリを先に作れないようにするため。各アプリの段は 0700 で、
+// 他のアプリからは辿れない。
+func ensureDataDir(root, dir string, uid, gid int) error {
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(root, 0o755); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	// root として chown するので、リンクを辿って別の場所を渡さない。
+	if fi, err := os.Lstat(dir); err != nil {
+		return err
+	} else if !fi.IsDir() {
+		return fmt.Errorf("%s がディレクトリではありません", dir)
+	}
+	if err := os.Chown(dir, uid, gid); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0o700)
 }
 
 // inboxDir は deploy がマニフェストとタグを置く場所。

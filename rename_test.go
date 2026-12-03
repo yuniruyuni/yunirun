@@ -111,3 +111,50 @@ func TestRenameWithoutAStoredManifestIsFine(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 永続領域を置き去りにすると、新しい名前で空の場所が作られ、ファイルが
+// 消えたように見える。uid を引き継ぐので移すだけで所有者も合う。
+func TestRenameCarriesTheDataDirectory(t *testing.T) {
+	root := t.TempDir()
+	from, to := filepath.Join(root, "old"), filepath.Join(root, "new")
+	if err := os.MkdirAll(from, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(from, "upload.bin"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveDataDir(from, to); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(to, "upload.bin")); err != nil {
+		t.Fatalf("新しい名前に中身が無い: %v", err)
+	}
+	if exists(from) {
+		t.Fatal("古い名前の場所が残っている")
+	}
+}
+
+// 移し先が既にあるなら混ぜない。上書きすると戻せない。
+func TestRenameRefusesToMergeDataDirectories(t *testing.T) {
+	root := t.TempDir()
+	from, to := filepath.Join(root, "old"), filepath.Join(root, "new")
+	for _, d := range []string{from, to} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := moveDataDir(from, to); err == nil {
+		t.Fatal("既にある場所へ移した")
+	}
+	if !exists(from) {
+		t.Fatal("断ったのに元が消えている")
+	}
+}
+
+// app.data を宣言していないアプリの改名は失敗しない。
+func TestRenameWithoutADataDirectoryIsFine(t *testing.T) {
+	root := t.TempDir()
+	if err := moveDataDir(filepath.Join(root, "old"), filepath.Join(root, "new")); err != nil {
+		t.Fatal(err)
+	}
+}

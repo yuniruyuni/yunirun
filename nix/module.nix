@@ -24,6 +24,7 @@ let
     homesDir = cfg.homesDir;
     dbDir = cfg.dbDir;
     envDir = cfg.envDir;
+    dataDir = cfg.dataDir;
     dbImage = cfg.dbImage;
     # yunirun 本体が要るのは名前とリポジトリの対応だけ。認可は NixOS 側の
     # 仕事なので、principal は渡さない。
@@ -110,6 +111,18 @@ in
 
         podman の名前付きボリュームを使わないのも同じ理由で、
         podman system prune --volumes の射程に入れないため。
+      '';
+    };
+
+    dataDir = lib.mkOption {
+      type = lib.types.path;
+      default = "/var/lib/yunirun-data";
+      description = ''
+        アプリの永続領域 (yunirun.jsonc の app.data) を置く場所。
+        アプリごとに <dataDir>/<app> を converge が作る。
+
+        ホームとは分ける。DB と同じく、ホームは rename や remove が捨てるので、
+        そこに置くと名前を変えただけで消える。
       '';
     };
 
@@ -415,6 +428,9 @@ in
       # unit が起動時に読む env。中の各ファイルが権限を持つので、
       # ディレクトリ自体は辿れればよい。
       "d ${cfg.envDir} 0755 root root -"
+      # アプリの永続領域。各アプリの段は converge がアプリの uid 所有・0700 で
+      # 作る。ここは root 所有のままにして、他のアプリの名前で先に作らせない。
+      "d ${cfg.dataDir} 0755 root root -"
       # 計測基盤のデータ。中身は :U で各コンテナのユーザへ渡る。
       "d ${cfg.observability.dir} 0755 root root -"
       "d /run/yunirun 0755 root root -"

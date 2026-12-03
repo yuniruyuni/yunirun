@@ -44,6 +44,8 @@ type App struct {
 	// SockDir はこのアプリ専用 PostgreSQL のソケットがある場所。
 	// コンテナにはここだけを見せるので、他アプリの DB へは到達しようがない。
 	SockDir string
+	// DataDir はアプリの永続領域のホスト側の場所。空なら渡さない。
+	DataDir string
 	// EnvFile は秘密を含む環境変数ファイルの位置。読めるのはそのワークロードの
 	// ユーザだけにする。
 	//
@@ -112,6 +114,8 @@ func ContainerUnit(a App, color string) string {
 		p("Environment=OTEL_SERVICE_NAME=%s", a.Name)
 	}
 
+	dataVolume(p, a)
+
 	if a.EnvFile != "" {
 		p("EnvironmentFile=%s", a.EnvFile)
 	}
@@ -125,6 +129,31 @@ func ContainerUnit(a App, color string) string {
 	p("[Install]")
 	p("WantedBy=default.target")
 	return b.String()
+}
+
+// DataMountPath はアプリの永続領域がコンテナの中で見える場所。
+const DataMountPath = "/data"
+
+// dataVolume はアプリの永続領域を渡す行を書く。
+//
+// :U は付けない。podman は :U を付けたマウントを起動のたびに再帰的に chown
+// するので、ファイルが何万と溜まる場所では起動が中身の量に比例して遅くなり、
+// blue/green の入れ替えのたびに 2 回走る。
+//
+// 付けなくても足りるのは、rootless ではコンテナの root がホストのアプリの
+// uid に写るから。converge が最上段だけをアプリの uid 所有で作っておけば、
+// コンテナの root が作るものは最初からその uid 所有になり、合わせ直すものが
+// 生じない。逆に image が USER で root 以外に落としていると subuid に写って
+// 書けないので、永続領域を使うアプリはコンテナの root で書く前提にする。
+//
+// app.env の後に置く。systemd は同じ名前なら後のものを採るので、DATA_DIR を
+// アプリ側が書いていても実際のマウント先とずれない。
+func dataVolume(p func(string, ...any), a App) {
+	if a.DataDir == "" {
+		return
+	}
+	p("Volume=%s:%s", a.DataDir, DataMountPath)
+	p("Environment=DATA_DIR=%s", DataMountPath)
 }
 
 // HAProxy は全アプリ分の設定を組み立てる。
@@ -247,6 +276,11 @@ func WorkloadUnit(a App, name string, w WorkloadSpec) string {
 		p("Environment=DB_NAME=%s", a.DBName)
 		p("Environment=DB_APP_NAME=%s", a.DBName)
 	}
+	// 定期実行の片付け (期限切れのファイルを消すなど) も同じ場所を見る必要が
+	// ある。ここに来るのはアプリと同じユーザの rootless なものだけなので、
+	// 所有者の前提も同じまま成り立つ。migration は root 側の podman で動き、
+	// 作るファイルがホストの root 所有になるので渡さない (migrate.go)。
+	dataVolume(p, a)
 	if w.EnvFile != "" {
 		p("EnvironmentFile=%s", w.EnvFile)
 	}

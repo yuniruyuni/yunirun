@@ -20,16 +20,22 @@ import (
 // DB とロールは既定で残す。アプリを畳んでもデータは残したい場面の方が多く、
 // 消す判断は中身を見てからでないとできない。--drop-database を付けたときだけ
 // 落とす。
+//
+// 永続領域 (app.data) も同じ理由で既定では残し、--drop-data を付けたときだけ
+// 消す。残すときは最上段を root 専用に戻す。台帳から外した uid は次に足す
+// アプリへ振り直されうるので、そのままだと別のアプリが旧アプリのファイルを
+// 読めてしまう。
 func runRemove(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("remove", flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultPath, "設定ファイル")
 	dropDB := fs.Bool("drop-database", false, "DB とロールも落とす")
+	dropData := fs.Bool("drop-data", false, "永続領域 (app.data) も消す")
 	dryRun := fs.Bool("dry-run", false, "何をするかだけ表示する")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("使い方: yunirun remove [--drop-database] [--dry-run] <名前>")
+		return fmt.Errorf("使い方: yunirun remove [--drop-database] [--drop-data] [--dry-run] <名前>")
 	}
 	name := fs.Arg(0)
 
@@ -57,6 +63,8 @@ func runRemove(ctx context.Context, args []string) error {
 	user := alloc.User(name)
 	home := filepath.Join(cfg.HomeDir(), name)
 	vault := filepath.Join(cfg.StateDir, "secrets", name)
+	data := cfg.AppDataDir(name)
+	hasData := exists(data)
 
 	if *dryRun {
 		fmt.Printf("%s (uid=%d frontend=%d) を片付けます\n", name, a.UID, a.Frontend)
@@ -74,6 +82,11 @@ func runRemove(ctx context.Context, args []string) error {
 		} else {
 			fmt.Printf("  DB のデータ (%s) は残す\n",
 				filepath.Join(cfg.DatabaseDir(), name))
+		}
+		if hasData && *dropData {
+			fmt.Printf("  永続領域 %s を消す\n", data)
+		} else if hasData {
+			fmt.Printf("  永続領域 (%s) は root 専用にして残す\n", data)
 		}
 		return nil
 	}
@@ -116,6 +129,12 @@ func runRemove(ctx context.Context, args []string) error {
 		}
 	}
 
+	if hasData {
+		if err := retireDataDir(data, *dropData, 0, 0); err != nil {
+			return err
+		}
+	}
+
 	l.Remove(name)
 	if err := l.Save(cfg.LedgerPath()); err != nil {
 		return err
@@ -127,7 +146,29 @@ func runRemove(ctx context.Context, args []string) error {
 			filepath.Join(cfg.DatabaseDir(), name))
 		fmt.Printf("中身を確認してから消すなら --drop-database を付けて実行し直してください。\n")
 	}
+	if hasData && !*dropData {
+		fmt.Printf("\n永続領域は %s に残しています (root 専用にしました)。\n", data)
+		fmt.Printf("中身を確認してから消すなら --drop-data を付けて実行し直してください。\n")
+	}
 	return nil
+}
+
+// retireDataDir は片付けたアプリの永続領域を消すか、root 専用にして残す。
+//
+// 残すときも最上段だけを触る。中のファイルは旧 uid 所有のままだが、
+// 最上段を辿れなければ届かない。uid/gid には root (0) を渡す。引数に
+// しているのは、root でなくても権限の付け替えをテストで確かめるため。
+func retireDataDir(dir string, drop bool, uid, gid int) error {
+	if drop {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("%s を消せません: %w", dir, err)
+		}
+		return nil
+	}
+	if err := os.Chown(dir, uid, gid); err != nil {
+		return fmt.Errorf("%s を root へ戻せません: %w", dir, err)
+	}
+	return os.Chmod(dir, 0o700)
 }
 
 // removeDatabaseContainer は DB のコンテナと unit とデータを片付ける。
