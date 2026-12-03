@@ -11,6 +11,15 @@ import (
 	"filippo.io/age/armor"
 )
 
+// parseRecipient は公開鍵文字列から age.Recipient を返す。
+// X25519（age1...）とポスト量子ハイブリッド（age1pq1...）の両方を受け付ける。
+func parseRecipient(s string) (age.Recipient, error) {
+	if strings.HasPrefix(s, "age1pq1") {
+		return age.ParseHybridRecipient(s)
+	}
+	return age.ParseX25519Recipient(s)
+}
+
 // armorHeader は armor 形式の age 暗号文の先頭。
 //
 // yunirun 自身が作る暗号文は素のまま。armor を読めるようにしてあるのは、
@@ -27,7 +36,7 @@ func Encrypt(value string, recipients ...string) ([]byte, error) {
 		if s == "" {
 			continue
 		}
-		r, err := age.ParseX25519Recipient(s)
+		r, err := parseRecipient(s)
 		if err != nil {
 			return nil, fmt.Errorf("宛先 %s を解釈できません: %w", s, err)
 		}
@@ -89,18 +98,22 @@ func Recipient(keyPath string) (string, error) {
 		return "", err
 	}
 	for _, id := range ids {
-		if x, ok := id.(*age.X25519Identity); ok {
+		switch x := id.(type) {
+		case *age.HybridIdentity:
+			return x.Recipient().String(), nil
+		case *age.X25519Identity:
 			return x.Recipient().String(), nil
 		}
 	}
-	return "", fmt.Errorf("%s に X25519 の鍵がありません", keyPath)
+	return "", fmt.Errorf("%s に age の鍵がありません", keyPath)
 }
 
-// NewIdentity は新しい age の鍵を作り、identity ファイルの中身と公開鍵を返す。
+// NewIdentity は新しい age のポスト量子ハイブリッド鍵を作り、
+// identity ファイルの中身と公開鍵を返す。
 //
 // age-keygen に依存しなくなったので、新しいホストで鍵を用意する手段として要る。
 func NewIdentity() (string, string, error) {
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		return "", "", err
 	}
