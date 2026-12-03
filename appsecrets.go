@@ -27,11 +27,13 @@ import (
 // 含む名前が保存先の外を指せるようになる。
 var envNameRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 
-// ageArmorHeader は armor 形式の age 暗号文の先頭。
+// age 暗号文の先頭として許す形式。
 //
 // 復号は converge の時点まで行わないので、受け取った時点では中身を確かめ
 // られない。せめて「age の暗号文ではないもの」は入口で弾く。
+// armor 形式とバイナリ形式の両方を受け付ける。
 const ageArmorHeader = "-----BEGIN AGE ENCRYPTED FILE-----"
+const ageBinaryHeader = "age-encryption.org/v1"
 
 // appSecretsDir は暗号文を保存する場所。
 //
@@ -56,8 +58,9 @@ func checkSecretName(name string) error {
 
 // checkSecretBody は age の暗号文らしさを見る。
 func checkSecretBody(name string, b []byte) error {
-	if !strings.HasPrefix(strings.TrimLeft(string(b), " \t\r\n"), ageArmorHeader) {
-		return fmt.Errorf("%s が age の暗号文ではありません (armor 形式で渡してください)", name)
+	trimmed := strings.TrimLeft(string(b), " \t\r\n")
+	if !strings.HasPrefix(trimmed, ageArmorHeader) && !strings.HasPrefix(trimmed, ageBinaryHeader) {
+		return fmt.Errorf("%s が age の暗号文ではありません", name)
 	}
 	return nil
 }
