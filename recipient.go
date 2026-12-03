@@ -23,13 +23,16 @@ func runRecipient(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if cfg.SecretsKeyPath == "" {
+	keys := cfg.EffectiveSecretsKeyPaths()
+	if len(keys) == 0 {
 		return fmt.Errorf("secretsKeyPath が設定されていません")
 	}
-	pub, err := system.Recipient(cfg.SecretsKeyPath)
-	if err != nil {
-		return fmt.Errorf("公開鍵を導けません: %w", err)
+	for _, k := range keys {
+		pub, err := system.Recipient(k)
+		if err != nil {
+			return fmt.Errorf("公開鍵を導けません (%s): %w", k, err)
+		}
+		fmt.Println(pub)
 	}
-	fmt.Println(pub)
 	return nil
 }

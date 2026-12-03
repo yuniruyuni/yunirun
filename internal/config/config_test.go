@@ -56,6 +56,46 @@ func TestHostnameAndAllocs(t *testing.T) {
 	}
 }
 
+// SecretsKeyPaths が設定されていれば SecretsKeyPath より優先する。
+func TestEffectiveSecretsKeyPathsPrefersArray(t *testing.T) {
+	c := &Config{SecretsKeyPath: "/old", SecretsKeyPaths: []string{"/new1", "/new2"}}
+	got := c.EffectiveSecretsKeyPaths()
+	if len(got) != 2 || got[0] != "/new1" || got[1] != "/new2" {
+		t.Fatalf("SecretsKeyPaths が優先されていない: %v", got)
+	}
+}
+
+// SecretsKeyPaths が空なら SecretsKeyPath へ落ちる。
+func TestEffectiveSecretsKeyPathsFallsBack(t *testing.T) {
+	c := &Config{SecretsKeyPath: "/only"}
+	got := c.EffectiveSecretsKeyPaths()
+	if len(got) != 1 || got[0] != "/only" {
+		t.Fatalf("フォールバックが効いていない: %v", got)
+	}
+}
+
+// どちらも空なら nil。
+func TestEffectiveSecretsKeyPathsReturnsNilWhenEmpty(t *testing.T) {
+	c := &Config{}
+	if got := c.EffectiveSecretsKeyPaths(); got != nil {
+		t.Fatalf("nil を返すべき: %v", got)
+	}
+}
+
+// HostKeyPaths も同様に動く。
+func TestEffectiveHostKeyPaths(t *testing.T) {
+	c := &Config{HostKeyPath: "/old", HostKeyPaths: []string{"/a", "/b"}}
+	got := c.EffectiveHostKeyPaths()
+	if len(got) != 2 || got[0] != "/a" {
+		t.Fatalf("%v", got)
+	}
+	c2 := &Config{HostKeyPath: "/only"}
+	got2 := c2.EffectiveHostKeyPaths()
+	if len(got2) != 1 || got2[0] != "/only" {
+		t.Fatalf("%v", got2)
+	}
+}
+
 // 既存の仕組みと並行して動かす間、ポート帯が重なると片方が bind に失敗する。
 func TestAllocsHonorsCustomBases(t *testing.T) {
 	c, err := parse(t, `{"domain":"e.com","stateDir":"/s","basePort":8200,"baseUID":7000,"apps":{"web":"o/w"}}`)

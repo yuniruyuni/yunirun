@@ -41,6 +41,17 @@ type Config struct {
 	// 対応する公開鍵は yunirun recipient で表示できる。アプリ側はそれに
 	// 向けて暗号化する。
 	SecretsKeyPath string `json:"secretsKeyPath"`
+
+	// SecretsKeyPaths はローリングローテーション用の複数鍵パス。
+	//
+	// 設定されていれば SecretsKeyPath より優先する。新旧の鍵を並べて
+	// おくと、どちらで暗号化されたアプリの秘密でも復号できる。
+	SecretsKeyPaths []string `json:"secretsKeyPaths"`
+
+	// HostKeyPaths はホスト鍵の複数パス。ローリングローテーション用。
+	//
+	// 設定されていれば HostKeyPath より優先する。
+	HostKeyPaths []string `json:"hostKeyPaths"`
 	// Apps はアプリ名からリポジトリ (owner/name) への対応。
 	Apps map[string]string `json:"apps"`
 
@@ -307,6 +318,32 @@ func (c *Config) Allocs() (map[string]alloc.Alloc, error) {
 		return nil, err
 	}
 	return l.Ensure(c.Names(), c.Base()), nil
+}
+
+// EffectiveSecretsKeyPaths は復号に使う鍵パスを返す。
+//
+// SecretsKeyPaths が空なら SecretsKeyPath を使う。後方互換のため。
+func (c *Config) EffectiveSecretsKeyPaths() []string {
+	if len(c.SecretsKeyPaths) > 0 {
+		return c.SecretsKeyPaths
+	}
+	if c.SecretsKeyPath != "" {
+		return []string{c.SecretsKeyPath}
+	}
+	return nil
+}
+
+// EffectiveHostKeyPaths は復号に使うホスト鍵パスを返す。
+//
+// HostKeyPaths が空なら HostKeyPath を使う。後方互換のため。
+func (c *Config) EffectiveHostKeyPaths() []string {
+	if len(c.HostKeyPaths) > 0 {
+		return c.HostKeyPaths
+	}
+	if c.HostKeyPath != "" {
+		return []string{c.HostKeyPath}
+	}
+	return nil
 }
 
 // Hostname はアプリの公開ホスト名を返す。

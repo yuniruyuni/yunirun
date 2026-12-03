@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // passwordAlphabet は生成するパスワードに使う文字。
@@ -39,9 +40,23 @@ func NewPassword() (string, error) {
 // 失っても復旧できるようにする。
 type Vault struct {
 	Dir            string
-	HostKeyPath    string
+	HostKeyPath    string   // 後方互換用。HostKeyPaths が空のとき使う。
+	HostKeyPaths   []string // ローリングローテーション用の複数鍵パス。
 	HostRecipient  string
 	AdminRecipient string
+}
+
+// hostKeyPaths は復号に使う鍵パスを返す。
+//
+// HostKeyPaths が空なら HostKeyPath を使う。後方互換のため。
+func (v Vault) hostKeyPaths() []string {
+	if len(v.HostKeyPaths) > 0 {
+		return v.HostKeyPaths
+	}
+	if v.HostKeyPath != "" {
+		return []string{v.HostKeyPath}
+	}
+	return nil
 }
 
 // Path は名前に対応する暗号文の位置を返す。
@@ -75,9 +90,56 @@ func (v Vault) Get(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := Decrypt(b, v.HostKeyPath)
+	out, err := DecryptMulti(b, v.hostKeyPaths()...)
 	if err != nil {
 		return "", fmt.Errorf("%s の復号に失敗しました: %w", name, err)
 	}
 	return string(out), nil
+}
+
+// Rekey は Dir 配下の全 .age ファイルを復号して再暗号化する。
+//
+// ローリングローテーションの中間ステップ。旧鍵で暗号化されたものを新鍵の
+// 宛先に切り替える。HostRecipient と AdminRecipient に向けて暗号化し直す。
+func (v Vault) Rekey(ctx context.Context, dryRun bool) ([]string, error) {
+	ents, err := os.ReadDir(v.Dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var rekeyedFiles []string
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".age") {
+			continue
+		}
+		p := filepath.Join(v.Dir, e.Name())
+		ct, err := os.ReadFile(p)
+		if err != nil {
+			return nil, err
+		}
+		plain, err := DecryptMulti(ct, v.hostKeyPaths()...)
+		if err != nil {
+			return nil, fmt.Errorf("%s の復号に失敗しました: %w", e.Name(), err)
+		}
+		if dryRun {
+			rekeyedFiles = append(rekeyedFiles, p)
+			continue
+		}
+		out, err := Encrypt(string(plain), v.HostRecipient, v.AdminRecipient)
+		if err != nil {
+			return nil, fmt.Errorf("%s の再暗号化に失敗しました: %w", e.Name(), err)
+		}
+		// 一度消してから書く。既存は 0400 なので上書きできない。
+		if err := os.Remove(p); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(p, out, 0o400); err != nil {
+			return nil, err
+		}
+		rekeyedFiles = append(rekeyedFiles, p)
+	}
+	return rekeyedFiles, nil
 }

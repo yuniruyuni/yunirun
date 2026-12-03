@@ -243,6 +243,7 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 		vault := system.Vault{
 			Dir:            filepath.Join(cfg.StateDir, "secrets", name),
 			HostKeyPath:    cfg.HostKeyPath,
+			HostKeyPaths:   cfg.EffectiveHostKeyPaths(),
 			HostRecipient:  hostRecipient,
 			AdminRecipient: cfg.AdminRecipient,
 		}

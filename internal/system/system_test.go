@@ -215,6 +215,45 @@ func newIdentityFile(t *testing.T) identityFile {
 	return identityFile{path: p, pub: id.Recipient().String()}
 }
 
+// HostKeyPaths が設定されていれば、HostKeyPath より優先して使う。
+func TestVaultGetUsesHostKeyPaths(t *testing.T) {
+	oldKey, newKey := newIdentityFile(t), newIdentityFile(t)
+
+	dir := t.TempDir()
+	// oldKey で暗号化する。
+	v := Vault{Dir: dir, HostKeyPath: oldKey.path, HostRecipient: oldKey.pub}
+	if err := v.Put(context.Background(), "pw", "secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	// HostKeyPath を新鍵に切り替えつつ、HostKeyPaths に両方を指定する。
+	v2 := Vault{Dir: dir, HostKeyPath: newKey.path, HostKeyPaths: []string{oldKey.path, newKey.path}}
+	got, err := v2.Get(context.Background(), "pw")
+	if err != nil {
+		t.Fatalf("HostKeyPaths を使っても復号できない: %v", err)
+	}
+	if got != "secret" {
+		t.Fatalf("%q", got)
+	}
+}
+
+// HostKeyPaths が空なら HostKeyPath を使う。後方互換。
+func TestVaultGetFallsBackToHostKeyPath(t *testing.T) {
+	key := newIdentityFile(t)
+	dir := t.TempDir()
+	v := Vault{Dir: dir, HostKeyPath: key.path, HostRecipient: key.pub}
+	if err := v.Put(context.Background(), "x", "val"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := v.Get(context.Background(), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "val" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestNamesForDerivesEverythingFromAppName(t *testing.T) {
 	n := NamesFor("fighter")
 	if n.Database != "fighter" || n.Owner != "fighter" || n.App != "fighter_app" {

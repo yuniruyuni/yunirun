@@ -62,9 +62,27 @@ func Encrypt(value string, recipients ...string) ([]byte, error) {
 
 // Decrypt は鍵ファイルの identity で復号する。armor 形式も素の形式も読む。
 func Decrypt(ciphertext []byte, keyPath string) ([]byte, error) {
-	ids, err := Identities(keyPath)
-	if err != nil {
-		return nil, err
+	return DecryptMulti(ciphertext, keyPath)
+}
+
+// DecryptMulti は複数の鍵ファイルから identity を集めて復号する。
+//
+// ローリングローテーション中は新旧の鍵が並行して存在する。どちらで暗号化
+// されたか分からないので、全鍵を渡して age に選ばせる。
+func DecryptMulti(ciphertext []byte, keyPaths ...string) ([]byte, error) {
+	var ids []age.Identity
+	for _, p := range keyPaths {
+		if p == "" {
+			continue
+		}
+		got, err := Identities(p)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, got...)
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("鍵がありません")
 	}
 	var src io.Reader = bytes.NewReader(ciphertext)
 	if strings.HasPrefix(strings.TrimLeft(string(ciphertext), " \t\r\n"), armorHeader) {

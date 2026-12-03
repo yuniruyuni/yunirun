@@ -123,3 +123,59 @@ func TestNewIdentityRoundTrips(t *testing.T) {
 		t.Fatalf("%q", out)
 	}
 }
+
+// 複数の鍵パスを渡して復号できること。ローリングローテーションでは新旧の
+// 鍵が並行して存在するので、両方を渡して age に選ばせる。
+func TestDecryptMultiWithMultipleKeyPaths(t *testing.T) {
+	key1 := fixtureKeyFile(t)
+	key2Path := filepath.Join(t.TempDir(), "other.txt")
+	// key2 は別の鍵。暗号文は key1 で作ったものなので key2 では開かない。
+	body2, _, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key2Path, []byte(body2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ct, err := Encrypt(fixturePlain, fixturePub)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// key2 が先にあっても、key1 が含まれていれば復号できる。
+	got, err := DecryptMulti(ct, key2Path, key1)
+	if err != nil {
+		t.Fatalf("複数鍵で復号できない: %v", err)
+	}
+	if string(got) != fixturePlain {
+		t.Errorf("%q ではなく %q", fixturePlain, got)
+	}
+}
+
+// 空のパスは無視される。
+func TestDecryptMultiSkipsEmptyPaths(t *testing.T) {
+	key := fixtureKeyFile(t)
+	ct, err := Encrypt(fixturePlain, fixturePub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecryptMulti(ct, "", key, "")
+	if err != nil {
+		t.Fatalf("空パスがあると失敗する: %v", err)
+	}
+	if string(got) != fixturePlain {
+		t.Errorf("%q ではなく %q", fixturePlain, got)
+	}
+}
+
+// 鍵が全く無ければエラーになる。
+func TestDecryptMultiRejectsNoKeys(t *testing.T) {
+	ct, _ := Encrypt("x", fixturePub)
+	if _, err := DecryptMulti(ct); err == nil {
+		t.Fatal("鍵が無いのに通った")
+	}
+	if _, err := DecryptMulti(ct, "", ""); err == nil {
+		t.Fatal("空パスだけで通った")
+	}
+}

@@ -42,6 +42,10 @@ func main() {
 		err = runDatabases(ctx, os.Args[2:])
 	case "recipient":
 		err = runRecipient(ctx, os.Args[2:])
+	case "rekey":
+		err = runRekey(ctx, os.Args[2:])
+	case "rotate-db-passwords":
+		err = runRotateDBPasswords(ctx, os.Args[2:])
 	case "usage":
 		err = runUsage(ctx, os.Args[2:])
 	case "-h", "--help", "help":
@@ -112,7 +116,17 @@ func usage() {
 
   yunirun recipient
       アプリ側の秘密を暗号化する宛先 (age 公開鍵) を表示する。アプリの作者は
-      これに向けて secrets/<ENV_NAME>.age を作る。
+      これに向けて secrets/<ENV_NAME>.age を作る。複数鍵があればすべて表示する。
+
+  yunirun rekey [--config PATH] [--dry-run]
+      既存の暗号文を現在の設定の宛先で再暗号化する。ローリングローテーションの
+      中間ステップ。root で実行する。
+      手順: 新鍵追加 → rekey → 旧鍵削除。
+
+  yunirun rotate-db-passwords [--config PATH] [--app NAME] [--dry-run]
+      DB のパスワードを入れ替える。root で実行する。
+      新しいランダムパスワードを生成し、PostgreSQL 側に反映し、金庫に保存し、
+      アプリのコンテナを再起動する。
 
   yunirun usage [--once]
       アプリごとの CPU とメモリを Prometheus の形で出す。cgroup を読むだけ

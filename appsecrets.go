@@ -127,21 +127,21 @@ func loadAppSecrets(cfg *config.Config, app string) (map[string]string, error) {
 		return nil, err
 	}
 
-	key := cfg.SecretsKeyPath
+	keys := cfg.EffectiveSecretsKeyPaths()
 	out := map[string]string{}
 	for _, e := range ents {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".age") {
 			continue
 		}
 		name := strings.TrimSuffix(e.Name(), ".age")
-		if key == "" {
+		if len(keys) == 0 {
 			return nil, fmt.Errorf("%s の秘密 %s を復号できません: secretsKeyPath が設定されていません", app, name)
 		}
 		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			return nil, err
 		}
-		v, err := system.Decrypt(b, key)
+		v, err := system.DecryptMulti(b, keys...)
 		if err != nil {
 			return nil, fmt.Errorf("%s の秘密 %s を復号できません: %w", app, name, err)
 		}
