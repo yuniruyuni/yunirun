@@ -314,8 +314,10 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 
 	units := map[string]string{}
 	var timers []string
-	for _, color := range render.Colors {
-		units[fmt.Sprintf("%s-%s.container", name, color)] = render.ContainerUnit(ra, color)
+	if m.App.IsServer() {
+		for _, color := range render.Colors {
+			units[fmt.Sprintf("%s-%s.container", name, color)] = render.ContainerUnit(ra, color)
+		}
 	}
 	// migration は root 側で実行するので、ここでは unit を作らない。
 	// 作るとアプリのユーザから owner の資格情報へ手が届いてしまう。

@@ -169,11 +169,15 @@ func HAProxy(apps []App) string {
 	// 他のパスは何も返さない。ここは計測専用の口で、アプリへは繋がない。
 	p("  http-request return status 404")
 
-	if len(apps) == 0 {
-		// listener が 1 つも無いと haproxy は
-		//   Configuration file has no error but will not start (no listener)
-		// として exit(2) する。アプリを一時的に全部外したときに haproxy が
-		// 落ちたままにならないよう、何も受けない listener を置いておく。
+	// サーバーでないアプリ (server: false) は HAProxy の経路を持たない。
+	var servers []App
+	for _, a := range apps {
+		if a.Manifest.App.IsServer() {
+			servers = append(servers, a)
+		}
+	}
+
+	if len(servers) == 0 {
 		p("")
 		p("# アプリが 1 つも無いときのための待機用 listener。")
 		p("# haproxy は listener が無いと起動できない。")
@@ -183,7 +187,7 @@ func HAProxy(apps []App) string {
 		return b.String()
 	}
 
-	sorted := append([]App(nil), apps...)
+	sorted := append([]App(nil), servers...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 
 	for _, a := range sorted {

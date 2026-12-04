@@ -73,6 +73,24 @@ type App struct {
 	//
 	// 既定は false。DB と同じく、使わないアプリに資源を作らない。
 	Data bool `json:"data"`
+
+	// Server はアプリ本体を常駐型の HTTP サーバーとして動かすか。
+	//
+	// 既定は true。true なら従来どおり blue/green コンテナと HAProxy エントリを
+	// 生成する。false にすると blue/green を作らず、workloads だけで構成できる。
+	// 定期実行のバッチ処理のように HTTP サーバーを持たないアプリ向け。
+	//
+	// Server=false でも workloads で schedule 付きの oneshot を定義すれば
+	// cron 相当の定期実行が行える。
+	Server *bool `json:"server,omitempty"`
+}
+
+// IsServer は Server フラグの値を返す。nil (未指定) なら true。
+func (a App) IsServer() bool {
+	if a.Server == nil {
+		return true
+	}
+	return *a.Server
 }
 
 // Workload はアプリ本体以外の実行単位。
