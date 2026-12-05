@@ -288,7 +288,6 @@ func TestEveryStackUnitWatchesTheConfigItIsGiven(t *testing.T) {
 	}
 }
 
-
 // unit が渡す先はすべて converge が作っていないと、podman が
 // "statfs ...: no such file or directory" で起動できない (実際に踏んだ)。
 //
@@ -314,7 +313,6 @@ func TestEveryDataVolumeTheUnitsMountIsListedForCreation(t *testing.T) {
 		}
 	}
 }
-
 
 // 見張る対象が増えたことを固定する。規則が減っていることに気づけないと、
 // 「見ているつもりで見ていない」状態に戻る。

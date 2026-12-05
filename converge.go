@@ -362,15 +362,21 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 func workloadSpec(cfg *config.Config, app, name string, w manifest.Workload,
 	n system.DBNames, migrationEnv, runtimeEnv, owner string) render.WorkloadSpec {
 
-	image := w.Image
-	if image == "" {
-		image = app
-	}
-	if !strings.Contains(image, "/") {
-		image = "ghcr.io/" + owner + "/" + image
+	// 省略時はアプリ本体と同じ image を使う。deploy は GHCR から SHA で
+	// 取得してローカルに localhost/<app>:current と付けるだけで、GHCR 側に
+	// :current は存在しない。以前はアプリ名から ghcr.io/<owner>/<app>:current
+	// を組み立てていたため、取得に失敗し続けていた (アプリ名と image 名が
+	// 違う場合はなおさら)。
+	image := "localhost/" + app + ":current"
+	if w.Image != "" {
+		image = w.Image
+		if !strings.Contains(image, "/") {
+			image = "ghcr.io/" + owner + "/" + image
+		}
+		image += ":current"
 	}
 	spec := render.WorkloadSpec{
-		Image:    image + ":current",
+		Image:    image,
 		Args:     w.Args,
 		EnvFile:  runtimeEnv,
 		DBUser:   n.App,

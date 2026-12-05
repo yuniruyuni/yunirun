@@ -15,9 +15,9 @@ import (
 // runRekey は既存の暗号文を新しい宛先で再暗号化する。
 //
 // ローリングローテーションの中間ステップ。手順は:
-//   1. 新鍵を追加して config に並べる
-//   2. yunirun rekey で全暗号文を新鍵の宛先に切り替える
-//   3. 旧鍵を config から外す
+//  1. 新鍵を追加して config に並べる
+//  2. yunirun rekey で全暗号文を新鍵の宛先に切り替える
+//  3. 旧鍵を config から外す
 //
 // こうすることで、切り替え中もどちらの鍵でも復号できる。
 func runRekey(ctx context.Context, args []string) error {

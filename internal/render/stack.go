@@ -79,7 +79,6 @@ func (s StackSpec) PrometheusConfig() string {
 	return b.String()
 }
 
-
 // GrafanaDatasources は接続先を書き出す。
 //
 // 手で足させない。UI で足したものは Grafana の DB にしか残らず、作り直すと
