@@ -66,6 +66,26 @@ func (a App) Port(color string) int {
 	return a.Alloc.Blue
 }
 
+// harden はコンテナの硬化オプションを書き出す。
+//
+// 全アプリ共通で適用する。capability を最小限に絞り、特権昇格を防ぎ、
+// リソース上限を設けて DoS を防ぐ。
+//
+//   - DropCapability=ALL: 全 capability を落とす
+//   - AddCapability=NET_BIND_SERVICE: listen に必要な最小限だけ戻す
+//   - NoNewPrivileges=true: setuid による特権昇格を防ぐ
+//   - ReadOnly=true: rootfs を読み取り専用にして永続化攻撃を防ぐ
+//   - PodmanArgs=--tmpfs /tmp: 書き込み可能な /tmp を tmpfs で提供
+//   - PidsLimit=512: fork 爆弾を防ぐ
+func harden(p func(string, ...any)) {
+	p("DropCapability=ALL")
+	p("AddCapability=NET_BIND_SERVICE")
+	p("NoNewPrivileges=true")
+	p("ReadOnly=true")
+	p("PodmanArgs=--tmpfs /tmp")
+	p("PidsLimit=512")
+}
+
 // ContainerUnit は Quadlet の .container を組み立てる。
 func ContainerUnit(a App, color string) string {
 	var b strings.Builder
@@ -101,6 +121,8 @@ func ContainerUnit(a App, color string) string {
 	if a.EnvFile != "" {
 		p("EnvironmentFile=%s", a.EnvFile)
 	}
+
+	harden(p)
 
 	p("")
 	p("[Service]")
@@ -276,6 +298,7 @@ func WorkloadUnit(a App, name string, w WorkloadSpec) string {
 	if len(w.Args) > 0 {
 		p("Exec=%s", strings.Join(w.Args, " "))
 	}
+	harden(p)
 	p("")
 	p("[Service]")
 	p("Type=oneshot")
