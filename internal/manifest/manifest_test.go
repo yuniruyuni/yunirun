@@ -204,3 +204,36 @@ func TestDatabaseNameRejectsUnsafeCharacters(t *testing.T) {
 		}
 	}
 }
+
+// 追加できる capability を絞る。SYS_ADMIN などを通すと、硬化の意味が無くなる
+// どころか、コンテナの外へ手が届きうる。
+func TestCapabilitiesOutsideTheAllowListAreRejected(t *testing.T) {
+	for _, c := range []string{"SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "CAP_CHOWN", "chown", "ALL"} {
+		if _, err := Parse([]byte(`{"app":{"capabilities":["` + c + `"]}}`)); err == nil {
+			t.Errorf("%s を受け付けてしまった", c)
+		}
+	}
+	if _, err := Parse([]byte(`{"app":{"capabilities":["CHOWN","SETUID","SETGID"]}}`)); err != nil {
+		t.Fatalf("nginx に要る capability を断った: %v", err)
+	}
+}
+
+// tmpfs の場所は unit の 1 行にそのまま書き出す。
+func TestTmpfsPathsAreValidated(t *testing.T) {
+	for _, p := range []string{
+		"var/cache",                  // 相対パス
+		"/var/../etc",                // 上へ辿る
+		"/var/cache\nReadOnly=false", // 別の設定行を差し込む
+		"/var/cache nginx",           // 空白
+		"/data",                      // 永続領域を隠す
+		"/data/uploads",
+	} {
+		b, _ := json.Marshal(p)
+		if _, err := Parse([]byte(`{"app":{"tmpfs":[` + string(b) + `]}}`)); err == nil {
+			t.Errorf("%q を受け付けてしまった", p)
+		}
+	}
+	if _, err := Parse([]byte(`{"app":{"tmpfs":["/var/cache/nginx","/run/app"]}}`)); err != nil {
+		t.Fatalf("正しい場所を断った: %v", err)
+	}
+}

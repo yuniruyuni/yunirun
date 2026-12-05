@@ -83,6 +83,36 @@ type App struct {
 	// Server=false でも workloads で schedule 付きの oneshot を定義すれば
 	// cron 相当の定期実行が行える。
 	Server *bool `json:"server,omitempty"`
+
+	// Tmpfs は書き込みが要るが、デプロイを跨いで残さなくてよい場所。
+	//
+	// アプリのコンテナは rootfs を読み取り専用で動かす (render の harden)。
+	// nginx の /var/cache/nginx のように、起動時に書き込む場所がある image は
+	// そのままでは起動できないので、ここに挙げた場所にだけ tmpfs を被せる。
+	// 残したいものは tmpfs ではなく data (/data) に置く。
+	Tmpfs []string `json:"tmpfs"`
+
+	// Capabilities は既定の NET_BIND_SERVICE に加えて渡す capability。
+	//
+	// 既定では全て落としている。nginx の公式 image のように、root で起動してから
+	// worker を別ユーザーへ切り替えるものは CHOWN / SETUID / SETGID が要る。
+	// 渡せるのは allowedCapabilities に挙げたものだけで、SYS_ADMIN のように
+	// コンテナの外へ手が届きうるものは断る。
+	Capabilities []string `json:"capabilities"`
+}
+
+// allowedCapabilities はアプリが追加を宣言できる capability。
+//
+// いずれもコンテナの user namespace の内側でしか効かず、ホストや他アプリへ
+// 手を伸ばす手段にならないものに限る。
+var allowedCapabilities = map[string]bool{
+	"CHOWN":        true,
+	"DAC_OVERRIDE": true,
+	"FOWNER":       true,
+	"FSETID":       true,
+	"KILL":         true,
+	"SETGID":       true,
+	"SETUID":       true,
 }
 
 // IsServer は Server フラグの値を返す。nil (未指定) なら true。
@@ -124,7 +154,12 @@ var (
 	envRE    = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	secretRE = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
 	dbNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	tmpfsRE  = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
 )
+
+// DataMountPath はアプリの永続領域がコンテナの中で見える場所。
+// render も同じ値を使う。
+const DataMountPath = "/data"
 
 // Load は path から読む。ファイルが無い場合は既定値だけの Manifest を返す。
 func Load(path string) (*Manifest, error) {
@@ -207,6 +242,21 @@ func (m *Manifest) validate() error {
 		// 差し込める。
 		if strings.ContainsAny(v, "\r\n") {
 			return fmt.Errorf("環境変数 %s の値に改行が含まれています", env)
+		}
+	}
+	for _, path := range m.App.Tmpfs {
+		// unit ファイルの 1 行にそのまま書き出す。改行や空白、.. を許すと
+		// 別の設定を差し込めるか、意図しない場所を覆える。
+		if !tmpfsRE.MatchString(path) || strings.Contains(path, "..") {
+			return fmt.Errorf("app.tmpfs に使えない場所が含まれています: %q", path)
+		}
+		if path == DataMountPath || strings.HasPrefix(path, DataMountPath+"/") {
+			return fmt.Errorf("app.tmpfs に %s は指定できません (永続領域を隠してしまいます): %q", DataMountPath, path)
+		}
+	}
+	for _, c := range m.App.Capabilities {
+		if !allowedCapabilities[c] {
+			return fmt.Errorf("app.capabilities に追加できない capability が含まれています: %q", c)
 		}
 	}
 	for name, w := range m.Workloads {
