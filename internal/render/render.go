@@ -77,13 +77,37 @@ func (a App) Port(color string) int {
 //   - ReadOnly=true: rootfs を読み取り専用にして永続化攻撃を防ぐ
 //   - PodmanArgs=--tmpfs /tmp: 書き込み可能な /tmp を tmpfs で提供
 //   - PidsLimit=512: fork 爆弾を防ぐ
-func harden(p func(string, ...any)) {
+//
+// image によってはこのままでは起動できない (nginx は /var/cache/nginx に書き、
+// worker を別ユーザーへ切り替える)。そういうアプリはマニフェストの app.tmpfs と
+// app.capabilities で必要な分だけを宣言する。値はマニフェスト側で検証してある。
+func harden(p func(string, ...any), app manifest.App) {
 	p("DropCapability=ALL")
 	p("AddCapability=NET_BIND_SERVICE")
+	for _, c := range sortedUnique(app.Capabilities) {
+		p("AddCapability=%s", c)
+	}
 	p("NoNewPrivileges=true")
 	p("ReadOnly=true")
 	p("PodmanArgs=--tmpfs /tmp")
+	for _, path := range sortedUnique(app.Tmpfs) {
+		p("Tmpfs=%s", path)
+	}
 	p("PidsLimit=512")
+}
+
+// sortedUnique は重複を除いて名前順に並べる。生成を決定的にするため。
+func sortedUnique(xs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // ContainerUnit は Quadlet の .container を組み立てる。
@@ -122,7 +146,7 @@ func ContainerUnit(a App, color string) string {
 		p("EnvironmentFile=%s", a.EnvFile)
 	}
 
-	harden(p)
+	harden(p, a.Manifest.App)
 
 	p("")
 	p("[Service]")
@@ -136,7 +160,7 @@ func ContainerUnit(a App, color string) string {
 }
 
 // DataMountPath はアプリの永続領域がコンテナの中で見える場所。
-const DataMountPath = "/data"
+const DataMountPath = manifest.DataMountPath
 
 // dataVolume はアプリの永続領域を渡す行を書く。
 //
@@ -298,7 +322,7 @@ func WorkloadUnit(a App, name string, w WorkloadSpec) string {
 	if len(w.Args) > 0 {
 		p("Exec=%s", strings.Join(w.Args, " "))
 	}
-	harden(p)
+	harden(p, a.Manifest.App)
 	p("")
 	p("[Service]")
 	p("Type=oneshot")
