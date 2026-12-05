@@ -451,6 +451,16 @@ type AppInfo struct {
 	Blue   int    `json:"blue"`
 	Green  int    `json:"green"`
 	Health string `json:"health"`
+	// Server はアプリ本体が blue/green の HTTP サーバーを持つか (app.server)。
+	//
+	// false のアプリには HAProxy の経路が無い。ホスト側の死活確認
+	// (yuniruyuni.net の boot-selfcheck) はこれを見て、経路が無いことを
+	// 落ちていると取り違えないようにする。
+	Server bool `json:"server"`
+}
+
+func newAppInfo(a alloc.Alloc, m *manifest.Manifest) AppInfo {
+	return AppInfo{Blue: a.Blue, Green: a.Green, Health: m.App.Health, Server: m.App.IsServer()}
 }
 
 func appInfoPath(app string) string {
@@ -461,7 +471,7 @@ func writeAppInfo(app string, a alloc.Alloc, m *manifest.Manifest) error {
 	if err := os.MkdirAll(filepath.Dir(appInfoPath(app)), 0o755); err != nil {
 		return err
 	}
-	b, err := json.Marshal(AppInfo{Blue: a.Blue, Green: a.Green, Health: m.App.Health})
+	b, err := json.Marshal(newAppInfo(a, m))
 	if err != nil {
 		return err
 	}
