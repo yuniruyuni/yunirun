@@ -107,6 +107,7 @@ func runDeploy(ctx context.Context, args []string) error {
 	for _, step := range PlanSteps(PlanInput{
 		App: app, Tag: tag, Image: image,
 		Colors: render.Colors, HasMigrate: hasMigrate,
+		Server: m.App.IsServer(),
 	}) {
 		fmt.Printf("==> %s\n", step)
 		if err := runStep(ctx, r, step, stepCtx{

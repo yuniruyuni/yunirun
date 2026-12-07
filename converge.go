@@ -314,8 +314,10 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 
 	units := map[string]string{}
 	var timers []string
-	for _, color := range render.Colors {
-		units[fmt.Sprintf("%s-%s.container", name, color)] = render.ContainerUnit(ra, color)
+	if m.App.IsServer() {
+		for _, color := range render.Colors {
+			units[fmt.Sprintf("%s-%s.container", name, color)] = render.ContainerUnit(ra, color)
+		}
 	}
 	// migration は root 側で実行するので、ここでは unit を作らない。
 	// 作るとアプリのユーザから owner の資格情報へ手が届いてしまう。
@@ -360,15 +362,21 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 func workloadSpec(cfg *config.Config, app, name string, w manifest.Workload,
 	n system.DBNames, migrationEnv, runtimeEnv, owner string) render.WorkloadSpec {
 
-	image := w.Image
-	if image == "" {
-		image = app
-	}
-	if !strings.Contains(image, "/") {
-		image = "ghcr.io/" + owner + "/" + image
+	// 省略時はアプリ本体と同じ image を使う。deploy は GHCR から SHA で
+	// 取得してローカルに localhost/<app>:current と付けるだけで、GHCR 側に
+	// :current は存在しない。以前はアプリ名から ghcr.io/<owner>/<app>:current
+	// を組み立てていたため、取得に失敗し続けていた (アプリ名と image 名が
+	// 違う場合はなおさら)。
+	image := "localhost/" + app + ":current"
+	if w.Image != "" {
+		image = w.Image
+		if !strings.Contains(image, "/") {
+			image = "ghcr.io/" + owner + "/" + image
+		}
+		image += ":current"
 	}
 	spec := render.WorkloadSpec{
-		Image:    image + ":current",
+		Image:    image,
 		Args:     w.Args,
 		EnvFile:  runtimeEnv,
 		DBUser:   n.App,
@@ -443,6 +451,16 @@ type AppInfo struct {
 	Blue   int    `json:"blue"`
 	Green  int    `json:"green"`
 	Health string `json:"health"`
+	// Server はアプリ本体が blue/green の HTTP サーバーを持つか (app.server)。
+	//
+	// false のアプリには HAProxy の経路が無い。ホスト側の死活確認
+	// (yuniruyuni.net の boot-selfcheck) はこれを見て、経路が無いことを
+	// 落ちていると取り違えないようにする。
+	Server bool `json:"server"`
+}
+
+func newAppInfo(a alloc.Alloc, m *manifest.Manifest) AppInfo {
+	return AppInfo{Blue: a.Blue, Green: a.Green, Health: m.App.Health, Server: m.App.IsServer()}
 }
 
 func appInfoPath(app string) string {
@@ -453,7 +471,7 @@ func writeAppInfo(app string, a alloc.Alloc, m *manifest.Manifest) error {
 	if err := os.MkdirAll(filepath.Dir(appInfoPath(app)), 0o755); err != nil {
 		return err
 	}
-	b, err := json.Marshal(AppInfo{Blue: a.Blue, Green: a.Green, Health: m.App.Health})
+	b, err := json.Marshal(newAppInfo(a, m))
 	if err != nil {
 		return err
 	}

@@ -24,6 +24,7 @@ type PlanInput struct {
 	Image      string
 	Colors     []string
 	HasMigrate bool
+	Server     bool
 }
 
 // 手順の名前。テストから参照するので定数にしてある。
@@ -53,11 +54,13 @@ func PlanSteps(in PlanInput) []string {
 		// コンテナには触れない。
 		steps = append(steps, StepMigrate)
 	}
-	for _, c := range in.Colors {
-		// 片方ずつ入れ替える。落としている間はもう片方が受けるので停止しない。
-		steps = append(steps,
-			fmt.Sprintf("%s を%s", c, StepRestart),
-			fmt.Sprintf("%s の%s", c, StepWaitHealthy))
+	if in.Server {
+		for _, c := range in.Colors {
+			// 片方ずつ入れ替える。落としている間はもう片方が受けるので停止しない。
+			steps = append(steps,
+				fmt.Sprintf("%s を%s", c, StepRestart),
+				fmt.Sprintf("%s の%s", c, StepWaitHealthy))
+		}
 	}
 	// 最後に片付ける。新しい版が healthy になってからでないと、戻り先を
 	// 消してしまう。

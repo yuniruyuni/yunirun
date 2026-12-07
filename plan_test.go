@@ -9,6 +9,7 @@ func plan(hasMigrate bool) []string {
 	return PlanSteps(PlanInput{
 		App: "x", Tag: "abc", Image: "ghcr.io/o/x",
 		Colors: []string{"blue", "green"}, HasMigrate: hasMigrate,
+		Server: true,
 	})
 }
 
@@ -83,11 +84,26 @@ func TestMigrationIsSkippedWhenNotDeclared(t *testing.T) {
 	}
 }
 
+// Server=false のアプリは blue/green の手順を持たない。
+func TestServerFalseSkipsBlueGreen(t *testing.T) {
+	steps := PlanSteps(PlanInput{
+		App: "batch", Tag: "abc", Image: "ghcr.io/o/batch",
+		Colors: []string{"blue", "green"}, HasMigrate: false,
+		Server: false,
+	})
+	for _, s := range steps {
+		if strings.Contains(s, StepRestart) || strings.Contains(s, StepWaitHealthy) {
+			t.Fatalf("server=false なのに blue/green の手順がある: %v", steps)
+		}
+	}
+}
+
 // 片付けは最後。新しい版が healthy になる前に消すと、戻り先を失う。
 func TestPruneComesAfterEverythingIsHealthy(t *testing.T) {
 	steps := PlanSteps(PlanInput{
 		App: "post", Tag: "abc", Image: "ghcr.io/x/post",
 		Colors: []string{"blue", "green"}, HasMigrate: true,
+		Server: true,
 	})
 	prune := -1
 	lastHealthy := -1

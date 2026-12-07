@@ -66,6 +66,50 @@ func (a App) Port(color string) int {
 	return a.Alloc.Blue
 }
 
+// harden はコンテナの硬化オプションを書き出す。
+//
+// 全アプリ共通で適用する。capability を最小限に絞り、特権昇格を防ぎ、
+// リソース上限を設けて DoS を防ぐ。
+//
+//   - DropCapability=ALL: 全 capability を落とす
+//   - AddCapability=NET_BIND_SERVICE: listen に必要な最小限だけ戻す
+//   - NoNewPrivileges=true: setuid による特権昇格を防ぐ
+//   - ReadOnly=true: rootfs を読み取り専用にして永続化攻撃を防ぐ
+//   - PodmanArgs=--tmpfs /tmp: 書き込み可能な /tmp を tmpfs で提供
+//   - PidsLimit=512: fork 爆弾を防ぐ
+//
+// image によってはこのままでは起動できない (nginx は /var/cache/nginx に書き、
+// worker を別ユーザーへ切り替える)。そういうアプリはマニフェストの app.tmpfs と
+// app.capabilities で必要な分だけを宣言する。値はマニフェスト側で検証してある。
+func harden(p func(string, ...any), app manifest.App) {
+	p("DropCapability=ALL")
+	p("AddCapability=NET_BIND_SERVICE")
+	for _, c := range sortedUnique(app.Capabilities) {
+		p("AddCapability=%s", c)
+	}
+	p("NoNewPrivileges=true")
+	p("ReadOnly=true")
+	p("PodmanArgs=--tmpfs /tmp")
+	for _, path := range sortedUnique(app.Tmpfs) {
+		p("Tmpfs=%s", path)
+	}
+	p("PidsLimit=512")
+}
+
+// sortedUnique は重複を除いて名前順に並べる。生成を決定的にするため。
+func sortedUnique(xs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ContainerUnit は Quadlet の .container を組み立てる。
 func ContainerUnit(a App, color string) string {
 	var b strings.Builder
@@ -102,6 +146,8 @@ func ContainerUnit(a App, color string) string {
 		p("EnvironmentFile=%s", a.EnvFile)
 	}
 
+	harden(p, a.Manifest.App)
+
 	p("")
 	p("[Service]")
 	p("Restart=always")
@@ -114,7 +160,7 @@ func ContainerUnit(a App, color string) string {
 }
 
 // DataMountPath はアプリの永続領域がコンテナの中で見える場所。
-const DataMountPath = "/data"
+const DataMountPath = manifest.DataMountPath
 
 // dataVolume はアプリの永続領域を渡す行を書く。
 //
@@ -169,11 +215,15 @@ func HAProxy(apps []App) string {
 	// 他のパスは何も返さない。ここは計測専用の口で、アプリへは繋がない。
 	p("  http-request return status 404")
 
-	if len(apps) == 0 {
-		// listener が 1 つも無いと haproxy は
-		//   Configuration file has no error but will not start (no listener)
-		// として exit(2) する。アプリを一時的に全部外したときに haproxy が
-		// 落ちたままにならないよう、何も受けない listener を置いておく。
+	// サーバーでないアプリ (server: false) は HAProxy の経路を持たない。
+	var servers []App
+	for _, a := range apps {
+		if a.Manifest.App.IsServer() {
+			servers = append(servers, a)
+		}
+	}
+
+	if len(servers) == 0 {
 		p("")
 		p("# アプリが 1 つも無いときのための待機用 listener。")
 		p("# haproxy は listener が無いと起動できない。")
@@ -183,7 +233,7 @@ func HAProxy(apps []App) string {
 		return b.String()
 	}
 
-	sorted := append([]App(nil), apps...)
+	sorted := append([]App(nil), servers...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 
 	for _, a := range sorted {
@@ -272,6 +322,7 @@ func WorkloadUnit(a App, name string, w WorkloadSpec) string {
 	if len(w.Args) > 0 {
 		p("Exec=%s", strings.Join(w.Args, " "))
 	}
+	harden(p, a.Manifest.App)
 	p("")
 	p("[Service]")
 	p("Type=oneshot")
@@ -368,8 +419,13 @@ func DBUnit(a App, w DBSpec) string {
 	// この構成では superuser の名前がアプリごとに違う。存在しないロールへの
 	// 接続は毎回 FATAL としてログに残り、健康確認の transient unit も
 	// 失敗扱いになる。
+	//
+	// 間隔は 60 秒。確認のたびに podman と systemd の transient unit が動き、
+	// 1 回で 0.25 CPU 秒ほど使う。10 秒間隔では DB 5 個で systemd (PID 1) が
+	// 常に数 % の CPU を使っていた。収束はこの結果を見ないので、遅くしても
+	// 失敗の検知が数分遅れるだけ。
 	p("HealthCmd=pg_isready -q -U %s", w.Owner)
-	p("HealthInterval=10s")
+	p("HealthInterval=60s")
 	p("HealthRetries=5")
 	p("HealthStartPeriod=60s")
 	p("")

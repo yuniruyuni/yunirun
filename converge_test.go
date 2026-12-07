@@ -11,6 +11,7 @@ import (
 	"github.com/yuniruyuni/yunirun/internal/config"
 	"github.com/yuniruyuni/yunirun/internal/manifest"
 	"github.com/yuniruyuni/yunirun/internal/render"
+	"github.com/yuniruyuni/yunirun/internal/system"
 )
 
 // 書き換えを避けるのは mtime を動かさないため。反映そのものは内容の変化に
@@ -249,7 +250,6 @@ func useTempRuntimeDir(t *testing.T) {
 	t.Cleanup(func() { runtimeDir = old })
 }
 
-
 // 永続領域はホームの外に置く。ホームは rename や remove が捨てるので、
 // そこに置くと名前を変えただけでファイルが消える。DB と同じ理由。
 func TestDataDirIsOutsideTheHome(t *testing.T) {
@@ -340,5 +340,27 @@ func TestConvergeCreatesTheDataDirBeforeWritingUnits(t *testing.T) {
 	}
 	if strings.Contains(s, "RemoveAll(cfg.AppDataDir") {
 		t.Fatal("収束の経路で永続領域を消している")
+	}
+}
+
+// image を省略したワークロードは、deploy がローカルに付けたタグを使う。
+// GHCR には SHA のタグしか push されないので、ghcr.io/...:current を指すと
+// 取得に失敗し続ける (hnsummary と fighter の cleanup で実際に起きた)。
+// アプリ名と image 名が違う (hnsummary / hn-summary) 場合も同じタグで引ける。
+func TestWorkloadWithoutImageUsesTheLocallyTaggedAppImage(t *testing.T) {
+	spec := workloadSpec(&config.Config{}, "hnsummary", "summarize",
+		manifest.Workload{Schedule: "*-*-* *:00:00"},
+		system.DBNames{}, "", "", "yuniruyuni")
+	if spec.Image != "localhost/hnsummary:current" {
+		t.Errorf("Image = %q, want localhost/hnsummary:current", spec.Image)
+	}
+}
+
+func TestWorkloadWithImageKeepsTheGivenImage(t *testing.T) {
+	spec := workloadSpec(&config.Config{}, "fighter", "x",
+		manifest.Workload{Image: "fighter-migration"},
+		system.DBNames{}, "", "", "yuniruyuni")
+	if spec.Image != "ghcr.io/yuniruyuni/fighter-migration:current" {
+		t.Errorf("Image = %q", spec.Image)
 	}
 }
