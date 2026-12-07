@@ -419,8 +419,13 @@ func DBUnit(a App, w DBSpec) string {
 	// この構成では superuser の名前がアプリごとに違う。存在しないロールへの
 	// 接続は毎回 FATAL としてログに残り、健康確認の transient unit も
 	// 失敗扱いになる。
+	//
+	// 間隔は 60 秒。確認のたびに podman と systemd の transient unit が動き、
+	// 1 回で 0.25 CPU 秒ほど使う。10 秒間隔では DB 5 個で systemd (PID 1) が
+	// 常に数 % の CPU を使っていた。収束はこの結果を見ないので、遅くしても
+	// 失敗の検知が数分遅れるだけ。
 	p("HealthCmd=pg_isready -q -U %s", w.Owner)
-	p("HealthInterval=10s")
+	p("HealthInterval=60s")
 	p("HealthRetries=5")
 	p("HealthStartPeriod=60s")
 	p("")
