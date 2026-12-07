@@ -26,11 +26,22 @@ func parseRecipient(s string) (age.Recipient, error) {
 // アプリの作者が `age -a` で作ったものを受け取るため。
 const armorHeader = "-----BEGIN AGE ENCRYPTED FILE-----"
 
-// Encrypt は値を宛先へ向けて暗号化する。
+// Encrypt は値を宛先へ向けて暗号化する (素のバイナリ形式)。
 //
 // age(1) を呼ばずライブラリで行う。外部コマンドに依存しないことのほかに、
 // 値がプロセス境界を越えないという利点がある。
 func Encrypt(value string, recipients ...string) ([]byte, error) {
+	return encrypt(value, false, recipients...)
+}
+
+// EncryptArmor は値を宛先へ向けて ASCII armor 形式で暗号化する。
+//
+// アプリの作者が `age -a` で作る秘密ファイルと同じ形式を維持したいときに使う。
+func EncryptArmor(value string, recipients ...string) ([]byte, error) {
+	return encrypt(value, true, recipients...)
+}
+
+func encrypt(value string, armored bool, recipients ...string) ([]byte, error) {
 	var rs []age.Recipient
 	for _, s := range recipients {
 		if s == "" {
@@ -46,7 +57,13 @@ func Encrypt(value string, recipients ...string) ([]byte, error) {
 		return nil, fmt.Errorf("宛先がありません")
 	}
 	var buf bytes.Buffer
-	w, err := age.Encrypt(&buf, rs...)
+	var dst io.Writer = &buf
+	var aw io.WriteCloser
+	if armored {
+		aw = armor.NewWriter(&buf)
+		dst = aw
+	}
+	w, err := age.Encrypt(dst, rs...)
 	if err != nil {
 		return nil, err
 	}
@@ -56,6 +73,11 @@ func Encrypt(value string, recipients ...string) ([]byte, error) {
 	// Close で終端が書かれる。忘れると復号できない暗号文ができる。
 	if err := w.Close(); err != nil {
 		return nil, err
+	}
+	if aw != nil {
+		if err := aw.Close(); err != nil {
+			return nil, err
+		}
 	}
 	return buf.Bytes(), nil
 }

@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"filippo.io/age"
+	"github.com/yuniruyuni/yunirun/internal/config"
 	"github.com/yuniruyuni/yunirun/internal/system"
 )
 
@@ -98,4 +100,106 @@ func newTestIdentity(t *testing.T) testIdentity {
 		t.Fatal(err)
 	}
 	return testIdentity{path: p, pub: id.Recipient().String()}
+}
+
+func TestHostAgeRecipientPrefersHostKeyPaths(t *testing.T) {
+	oldKey := newTestIdentity(t)
+	newKey := newTestIdentity(t)
+
+	cfg := &config.Config{
+		HostKeyPath:  oldKey.path,
+		HostKeyPaths: []string{newKey.path, oldKey.path},
+	}
+	got, err := hostAgeRecipient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != newKey.pub {
+		t.Fatalf("HostKeyPaths の先頭鍵を使うべき: got %q want %q", got, newKey.pub)
+	}
+}
+
+func TestVaultReplaceUpdatesExistingSecret(t *testing.T) {
+	key := newTestIdentity(t)
+	v := system.Vault{
+		Dir:           t.TempDir(),
+		HostKeyPaths:  []string{key.path},
+		HostRecipient: key.pub,
+	}
+	if err := v.Put(context.Background(), "app", "pw1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Replace(context.Background(), "app", "pw2"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := v.Get(context.Background(), "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "pw2" {
+		t.Fatalf("差し替わっていない: %q", got)
+	}
+}
+
+func TestRekeyAppSecretsPreservesArmorFormat(t *testing.T) {
+	oldKey := newTestIdentity(t)
+	newKey := newTestIdentity(t)
+	stateDir := t.TempDir()
+	appDir := filepath.Join(stateDir, "appsecrets", "demo")
+	if err := os.MkdirAll(appDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ct, err := system.EncryptArmor("token-val", oldKey.pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(appDir, "API_KEY.age")
+	if err := os.WriteFile(p, ct, 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		StateDir: stateDir,
+		Apps:     map[string]string{"demo": "owner/demo"},
+	}
+	n, err := rekeyAppSecrets(context.Background(), cfg, []string{newKey.path, oldKey.path}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("件数が違う: %d", n)
+	}
+	out, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(out), ageArmorHeader) {
+		t.Fatalf("armor 形式になっていない: %q", out)
+	}
+	plain, err := system.DecryptMulti(out, newKey.path)
+	if err != nil {
+		t.Fatalf("新鍵で復号できない: %v", err)
+	}
+	if string(plain) != "token-val" {
+		t.Fatalf("値が違う: %q", plain)
+	}
+}
+
+func TestResetDBHealthcheckFailed(t *testing.T) {
+	r := &recordingRunner{
+		out: map[string]string{
+			"podman": "abcdef1234567890\n",
+		},
+	}
+	resetDBHealthcheckFailed(context.Background(), r, "systemd-post-db")
+
+	if len(r.calls) != 2 {
+		t.Fatalf("呼び出し回数が違う: %v", r.calls)
+	}
+	if got := strings.Join(r.calls[0], " "); got != "podman inspect --format {{.Id}} systemd-post-db" {
+		t.Fatalf("1 回目: %q", got)
+	}
+	if got := strings.Join(r.calls[1], " "); got != "systemctl reset-failed abcdef1234567890-*.service" {
+		t.Fatalf("2 回目: %q", got)
+	}
 }

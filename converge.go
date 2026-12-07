@@ -581,8 +581,13 @@ func ensureInbox(app string, a alloc.Alloc) error {
 // hostAgeRecipient はホスト鍵に対応する age 公開鍵を返す。
 //
 // 鍵は agenix が置く age の identity ファイル。ssh のホスト鍵ではない。
+// ローリングローテーションで複数鍵が並んでいるときは先頭（新しい鍵）を宛先にする。
 func hostAgeRecipient(cfg *config.Config) (string, error) {
-	pub, err := system.Recipient(cfg.HostKeyPath)
+	paths := cfg.EffectiveHostKeyPaths()
+	if len(paths) == 0 {
+		return "", fmt.Errorf("ホスト鍵から公開鍵を導けません: hostKeyPath が設定されていません")
+	}
+	pub, err := system.Recipient(paths[0])
 	if err != nil {
 		return "", fmt.Errorf("ホスト鍵から公開鍵を導けません: %w", err)
 	}
@@ -761,7 +766,25 @@ func ensureDatabaseContainer(ctx context.Context, r system.Runner, cfg *config.C
 	if err := system.WaitReady(ctx, r, conn, n.Database, dbReadyTries); err != nil {
 		return system.Conn{}, err
 	}
+	// DB 起動直後の初回ヘルスチェックは PostgreSQL の準備完了前に走り、
+	// podman の transient unit (<containerID>-*.service) が failed のまま
+	// 次の間隔 (60s) まで残ることがある。switch-to-configuration は failed
+	// unit があると exit 4 で失敗するため、WaitReady で疎通を確かめた後に
+	// このコンテナの transient healthcheck unit だけ failed 状態を消す。
+	resetDBHealthcheckFailed(ctx, r, "systemd-"+name+"-db")
 	return conn, nil
+}
+
+func resetDBHealthcheckFailed(ctx context.Context, r system.Runner, container string) {
+	out, err := r.Run(ctx, nil, "podman", "inspect", "--format", "{{.Id}}", container)
+	if err != nil {
+		return
+	}
+	id := strings.TrimSpace(string(out))
+	if id == "" {
+		return
+	}
+	_, _ = r.Run(ctx, nil, "systemctl", "reset-failed", id+"-*.service")
 }
 
 // dbReadyTries は DB の応答を待つ回数。テストから縮められるよう変数にしてある。

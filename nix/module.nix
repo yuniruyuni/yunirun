@@ -17,7 +17,7 @@ let
 
 
   configFile = pkgs.writeText "yunirun-config.json" (builtins.toJSON {
-    inherit (cfg) domain adminRecipient hostKeyPath secretsKeyPath basePort baseUID;
+    inherit (cfg) domain adminRecipient hostKeyPath hostKeyPaths secretsKeyPath secretsKeyPaths basePort baseUID;
     haproxyImage = cfg.haproxyImage;
     observability = cfg.observability;
     stateDir = cfg.stateDir;
@@ -77,6 +77,15 @@ in
       '';
     };
 
+    hostKeyPaths = lib.mkOption {
+      type = lib.types.listOf lib.types.path;
+      default = [ ];
+      description = ''
+        ホスト鍵をローリングローテーションするときの複数鍵パス。
+        空でなければ hostKeyPath より優先し、先頭を暗号化宛先・全件を復号候補に使う。
+      '';
+    };
+
     secretsKeyPath = lib.mkOption {
       type = lib.types.str;
       default = "";
@@ -88,6 +97,15 @@ in
         暗号化したもので、鍵が変わると全アプリで暗号化し直しになる。
 
         対応する公開鍵は yunirun recipient で表示できる。
+      '';
+    };
+
+    secretsKeyPaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        アプリ秘密の鍵をローリングローテーションするときの複数鍵パス。
+        空でなければ secretsKeyPath より優先し、先頭を rekey 宛先・全件を復号候補に使う。
       '';
     };
 
