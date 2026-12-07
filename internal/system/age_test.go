@@ -179,3 +179,63 @@ func TestDecryptMultiRejectsNoKeys(t *testing.T) {
 		t.Fatal("空パスだけで通った")
 	}
 }
+
+func TestEncryptArmorRoundTrip(t *testing.T) {
+	// X25519 と PQ ハイブリッドの両方で armor 暗号化→復号できること。
+	pqBody, pqPub, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pqKey := filepath.Join(t.TempDir(), "pq.txt")
+	if err := os.WriteFile(pqKey, []byte(pqBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		key  string
+		pub  string
+	}{
+		{"x25519", fixtureKeyFile(t), fixturePub},
+		{"pq-hybrid", pqKey, pqPub},
+	} {
+		ct, err := EncryptArmor(fixturePlain, tc.pub)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(ct) < len(armorHeader) || string(ct[:len(armorHeader)]) != armorHeader {
+			t.Fatalf("%s: armor ヘッダが無い: %q", tc.name, ct)
+		}
+		got, err := Decrypt(ct, tc.key)
+		if err != nil {
+			t.Fatalf("%s: 復号失敗: %v", tc.name, err)
+		}
+		if string(got) != fixturePlain {
+			t.Fatalf("%s: %q ではなく %q", tc.name, fixturePlain, got)
+		}
+	}
+}
+
+func TestWriteFileAtomicReplacesReadOnlyFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "secret.age")
+	if err := os.WriteFile(p, []byte("old"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(p, []byte("new"), 0o400); err != nil {
+		t.Fatalf("0400 の既存ファイルを差し替えられない: %v", err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new" {
+		t.Fatalf("中身が違う: %q", got)
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 1 {
+		t.Fatalf("一時ファイルが残っている: %d 件", len(ents))
+	}
+}

@@ -64,6 +64,44 @@ func (v Vault) Path(name string) string {
 	return filepath.Join(v.Dir, name+".age")
 }
 
+// WriteFileAtomic は同一ディレクトリに一時ファイルを作ってから置換する。
+//
+// 既存ファイルが 0400 のままでも rename(2) で安全に差し替えられる。
+// 先に os.Remove してから書き直すと、途中で失敗したときに秘密が消える。
+func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
 // Put は値を暗号化して保存する。既にあれば何もしない。
 //
 // 冪等にしてあるのは converge から繰り返し呼ばれるため。作り直すと
@@ -73,6 +111,11 @@ func (v Vault) Put(ctx context.Context, name, value string) error {
 	if _, err := os.Stat(p); err == nil {
 		return nil
 	}
+	return v.Replace(ctx, name, value)
+}
+
+// Replace は値を暗号化してアトミックに保存する。既存のファイルがあれば差し替える。
+func (v Vault) Replace(ctx context.Context, name, value string) error {
 	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
 		return err
 	}
@@ -81,7 +124,7 @@ func (v Vault) Put(ctx context.Context, name, value string) error {
 		return fmt.Errorf("%s の暗号化に失敗しました: %w", name, err)
 	}
 	// 生成物は root のみ。読ませたい相手には materialize 側で権限を付ける。
-	return os.WriteFile(p, out, 0o400)
+	return WriteFileAtomic(v.Path(name), out, 0o400)
 }
 
 // Get は復号した値を返す。
@@ -132,11 +175,7 @@ func (v Vault) Rekey(ctx context.Context, dryRun bool) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s の再暗号化に失敗しました: %w", e.Name(), err)
 		}
-		// 一度消してから書く。既存は 0400 なので上書きできない。
-		if err := os.Remove(p); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(p, out, 0o400); err != nil {
+		if err := WriteFileAtomic(p, out, 0o400); err != nil {
 			return nil, err
 		}
 		rekeyedFiles = append(rekeyedFiles, p)

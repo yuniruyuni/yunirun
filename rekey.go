@@ -129,14 +129,11 @@ func rekeyAppSecrets(ctx context.Context, cfg *config.Config, keyPaths []string,
 			}
 			// アプリの秘密は armor 形式で保存する。アプリの作者が age -a で
 			// 作ったものと同じ形式を維持する。
-			out, err := system.Encrypt(string(plain), newRecipient)
+			out, err := system.EncryptArmor(string(plain), newRecipient)
 			if err != nil {
 				return 0, fmt.Errorf("%s/%s の再暗号化に失敗しました: %w", name, e.Name(), err)
 			}
-			if err := os.Remove(p); err != nil {
-				return 0, err
-			}
-			if err := os.WriteFile(p, out, 0o400); err != nil {
+			if err := system.WriteFileAtomic(p, out, 0o400); err != nil {
 				return 0, err
 			}
 			fmt.Printf("  %s\n", p)

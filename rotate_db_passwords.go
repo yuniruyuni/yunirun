@@ -104,12 +104,8 @@ func runRotateDBPasswords(ctx context.Context, args []string) error {
 			return fmt.Errorf("%s: ALTER ROLE に失敗: %w", name, err)
 		}
 
-		// 金庫の暗号文を入れ替える。既存を消してから新しく書く。
-		secretPath := vault.Path(names.SecretName("app"))
-		if err := os.Remove(secretPath); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		if err := vault.Put(ctx, names.SecretName("app"), newAppPW); err != nil {
+		// 金庫の暗号文をアトミックに入れ替える。
+		if err := vault.Replace(ctx, names.SecretName("app"), newAppPW); err != nil {
 			return fmt.Errorf("%s: 金庫への保存に失敗: %w", name, err)
 		}
 
