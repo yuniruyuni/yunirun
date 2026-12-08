@@ -806,6 +806,7 @@ func stopInactiveColors(ctx context.Context, r system.Runner, user, name string,
 		}
 		unit := fmt.Sprintf("%s-%s.service", name, c)
 		_, _ = r.Run(ctx, nil, "systemctl", "--user", "-M", user+"@", "stop", unit)
+		_, _ = r.Run(ctx, nil, "systemctl", "--user", "-M", user+"@", "reset-failed", unit)
 	}
 }
 

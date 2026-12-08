@@ -106,6 +106,14 @@ func TestAlertsDoNotFilterAwayTheVerySituationTheyWatchFor(t *testing.T) {
 	}
 }
 
+// singleton (構成上の系が 1 本だけ) は 1 本稼働が正常なので「片系だけで動いている」から外す。
+func TestReplicaDownAlertExcludesSingletons(t *testing.T) {
+	r := ruleByUID(t, "yunirun-replica-down")
+	if !strings.Contains(r.Expr, `count by (proxy) (haproxy_server_status{state="UP"}) > 1`) {
+		t.Fatalf("構成上の系が 1 本だけのアプリを除外していない: %s", r.Expr)
+	}
+}
+
 // 計測が届かなくなったこと自体を知りたい。NoData のまま黙られると、
 // 落ちているのか見えていないのかが分からない。
 func TestLosingSightIsItselfAnAlert(t *testing.T) {
