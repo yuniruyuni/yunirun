@@ -30,3 +30,17 @@ func TestAppInfoRecordsWhetherTheAppServes(t *testing.T) {
 		}
 	}
 }
+
+func TestAppInfoRecordsSingleton(t *testing.T) {
+	m, err := manifest.Parse([]byte(`{"app":{"singleton":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(newAppInfo(alloc.Alloc{Blue: 1, Green: 2}, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"singleton":true`) {
+		t.Fatalf("singleton が app.json に出ていない: %s", b)
+	}
+}

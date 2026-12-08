@@ -242,7 +242,7 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 			return render.App{}, err
 		}
 
-		conn, err := ensureDatabaseContainer(ctx, r, cfg, name, a, names, owner)
+		conn, err := ensureDatabaseContainer(ctx, r, cfg, name, a, names, owner, m.App.EffectiveDBMaxConnections())
 		if err != nil {
 			return render.App{}, err
 		}
@@ -314,10 +314,9 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 
 	units := map[string]string{}
 	var timers []string
-	if m.App.IsServer() {
-		for _, color := range render.Colors {
-			units[fmt.Sprintf("%s-%s.container", name, color)] = render.ContainerUnit(ra, color)
-		}
+	activeColors := m.App.ActiveColors(render.Colors)
+	for _, color := range activeColors {
+		units[fmt.Sprintf("%s-%s.container", name, color)] = render.ContainerUnit(ra, color)
 	}
 	// migration は root 側で実行するので、ここでは unit を作らない。
 	// 作るとアプリのユーザから owner の資格情報へ手が届いてしまう。
@@ -333,6 +332,7 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 			timers = append(timers, tname)
 		}
 	}
+	stopInactiveColors(ctx, r, user, name, render.Colors, activeColors)
 	if err := system.WriteUnits(home, a.UID, a.GID, units); err != nil {
 		return render.App{}, err
 	}
@@ -456,11 +456,18 @@ type AppInfo struct {
 	// false のアプリには HAProxy の経路が無い。ホスト側の死活確認
 	// (yuniruyuni.net の boot-selfcheck) はこれを見て、経路が無いことを
 	// 落ちていると取り違えないようにする。
-	Server bool `json:"server"`
+	Server    bool `json:"server"`
+	Singleton bool `json:"singleton,omitempty"`
 }
 
 func newAppInfo(a alloc.Alloc, m *manifest.Manifest) AppInfo {
-	return AppInfo{Blue: a.Blue, Green: a.Green, Health: m.App.Health, Server: m.App.IsServer()}
+	return AppInfo{
+		Blue:      a.Blue,
+		Green:     a.Green,
+		Health:    m.App.Health,
+		Server:    m.App.IsServer(),
+		Singleton: m.App.Singleton,
+	}
 }
 
 func appInfoPath(app string) string {
@@ -703,7 +710,7 @@ func stopUndeclared(ctx context.Context, r system.Runner, cfg *config.Config, l 
 // データはホームの外に置く。ホームは rename や remove が捨てるので、そこに
 // 置くと名前を変えただけでデータが消える。
 func ensureDatabaseContainer(ctx context.Context, r system.Runner, cfg *config.Config,
-	name string, a alloc.Alloc, n system.DBNames, ownerPassword string) (system.Conn, error) {
+	name string, a alloc.Alloc, n system.DBNames, ownerPassword string, maxConnections int) (system.Conn, error) {
 
 	base := filepath.Join(cfg.DatabaseDir(), name)
 	dataDir := filepath.Join(base, "data")
@@ -743,7 +750,7 @@ func ensureDatabaseContainer(ctx context.Context, r system.Runner, cfg *config.C
 		// 向けの既定値は大きすぎる。
 		Args: []string{
 			"-c", "shared_buffers=32MB",
-			"-c", "max_connections=20",
+			"-c", fmt.Sprintf("max_connections=%d", maxConnections),
 			"-c", "autovacuum_max_workers=1",
 			// 問い合わせごとの所要時間を残す。共有メモリに載せる必要が
 			// あるので起動時に読み込ませる (後から有効にはできない)。
@@ -785,6 +792,21 @@ func resetDBHealthcheckFailed(ctx context.Context, r system.Runner, container st
 		return
 	}
 	_, _ = r.Run(ctx, nil, "systemctl", "reset-failed", id+"-*.service")
+}
+
+// stopInactiveColors は宣言から外れた系統 (singleton=true の green や
+// server=false の blue/green) の稼働中サービスを止める。
+//
+// WriteUnits で .container を消して daemon-reload しても、既に動いている
+// プロセスは自動では止まらないため、定義が消える前に stop を送っておく。
+func stopInactiveColors(ctx context.Context, r system.Runner, user, name string, all, active []string) {
+	for _, c := range all {
+		if slices.Contains(active, c) {
+			continue
+		}
+		unit := fmt.Sprintf("%s-%s.service", name, c)
+		_, _ = r.Run(ctx, nil, "systemctl", "--user", "-M", user+"@", "stop", unit)
+	}
 }
 
 // dbReadyTries は DB の応答を待つ回数。テストから縮められるよう変数にしてある。

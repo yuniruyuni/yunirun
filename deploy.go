@@ -106,7 +106,7 @@ func runDeploy(ctx context.Context, args []string) error {
 	// 手順は PlanSteps が決める。順序の契約はそちらでテストしてある。
 	for _, step := range PlanSteps(PlanInput{
 		App: app, Tag: tag, Image: image,
-		Colors: render.Colors, HasMigrate: hasMigrate,
+		Colors: m.App.ActiveColors(render.Colors), HasMigrate: hasMigrate,
 		Server: m.App.IsServer(),
 	}) {
 		fmt.Printf("==> %s\n", step)

@@ -237,3 +237,63 @@ func TestTmpfsPathsAreValidated(t *testing.T) {
 		t.Fatalf("正しい場所を断った: %v", err)
 	}
 }
+
+func TestSingletonAndActiveColors(t *testing.T) {
+	all := []string{"blue", "green"}
+
+	mDefault, err := Parse([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mDefault.App.ActiveColors(all); len(got) != 2 || got[0] != "blue" || got[1] != "green" {
+		t.Fatalf("既定の ActiveColors が不正: %v", got)
+	}
+
+	mSingle, err := Parse([]byte(`{"app":{"singleton":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mSingle.App.ActiveColors(all); len(got) != 1 || got[0] != "blue" {
+		t.Fatalf("singleton の ActiveColors が不正: %v", got)
+	}
+
+	mNoServer, err := Parse([]byte(`{"app":{"server":false}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mNoServer.App.ActiveColors(all); len(got) != 0 {
+		t.Fatalf("server=false の ActiveColors が空でない: %v", got)
+	}
+
+	if _, err := Parse([]byte(`{"app":{"server":false,"singleton":true}}`)); err == nil {
+		t.Fatal("server=false と singleton=true の同時指定を受け入れてしまった")
+	}
+}
+
+func TestDBMaxConnectionsValidationAndDefault(t *testing.T) {
+	mDefault, err := Parse([]byte(`{"app":{"database":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mDefault.App.EffectiveDBMaxConnections(); got != DefaultDBMaxConnections {
+		t.Fatalf("既定値が %d でない: %d", DefaultDBMaxConnections, got)
+	}
+
+	mCustom, err := Parse([]byte(`{"app":{"database":true,"dbMaxConnections":100}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mCustom.App.EffectiveDBMaxConnections(); got != 100 {
+		t.Fatalf("指定値が反映されていない: %d", got)
+	}
+
+	for _, bad := range []string{
+		`{"app":{"dbMaxConnections":50}}`,                  // database=false
+		`{"app":{"database":true,"dbMaxConnections":5}}`,   // 小さすぎる
+		`{"app":{"database":true,"dbMaxConnections":600}}`, // 大きすぎる
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("不正な宣言を受け入れた: %s", bad)
+		}
+	}
+}
