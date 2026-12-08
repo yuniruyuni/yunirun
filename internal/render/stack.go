@@ -305,7 +305,9 @@ func alertRules() []alertRule {
 		},
 		{
 			UID: "yunirun-replica-down", Title: "片系だけで動いている",
-			Expr: `sum by (proxy) (haproxy_server_status{state="UP"})`,
+			// singleton (構成上の系が 1 本だけ) は最初から 1 が正常なので対象外にする。
+			// state="UP" は 0/1 のゲージなので、全系が落ちていても count は構成上の本数を返す。
+			Expr: `sum by (proxy) (haproxy_server_status{state="UP"}) and count by (proxy) (haproxy_server_status{state="UP"}) > 1`,
 			// デプロイ中は片系が入れ替わるので、そこでは鳴らさない。
 			Op: "lt", Threshold: "2", For: "15m", Severity: "warning",
 			Summary: "{{ $labels.proxy }} は片系だけで動いている",

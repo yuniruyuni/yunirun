@@ -228,10 +228,13 @@ func TestHAProxySingletonEmitsOnlyBlue(t *testing.T) {
 func TestStopInactiveColorsStopsRemovedUnits(t *testing.T) {
 	r := &recordingRunner{}
 	stopInactiveColors(context.Background(), r, "yunirun-bot", "bot", []string{"blue", "green"}, []string{"blue"})
-	if len(r.calls) != 1 {
+	if len(r.calls) != 2 {
 		t.Fatalf("呼び出し回数が違う: %v", r.calls)
 	}
 	if got := strings.Join(r.calls[0], " "); got != "systemctl --user -M yunirun-bot@ stop bot-green.service" {
-		t.Fatalf("想定外のコマンド: %q", got)
+		t.Fatalf("想定外のコマンド[0]: %q", got)
+	}
+	if got := strings.Join(r.calls[1], " "); got != "systemctl --user -M yunirun-bot@ reset-failed bot-green.service" {
+		t.Fatalf("想定外のコマンド[1]: %q", got)
 	}
 }
