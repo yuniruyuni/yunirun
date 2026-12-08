@@ -122,3 +122,24 @@ func TestPruneComesAfterEverythingIsHealthy(t *testing.T) {
 		t.Fatalf("healthy を待つ前に片付けている: %v", steps)
 	}
 }
+
+// Singleton=true のアプリは blue のみ入れ替え、green には触れない。
+func TestSingletonOnlyRestartsBlue(t *testing.T) {
+	steps := PlanSteps(PlanInput{
+		App: "bot", Tag: "abc", Image: "ghcr.io/o/bot",
+		Colors: []string{"blue"}, HasMigrate: false,
+		Server: true,
+	})
+	hasBlue := false
+	for _, s := range steps {
+		if strings.Contains(s, "green") {
+			t.Fatalf("singleton なのに green の手順がある: %v", steps)
+		}
+		if strings.HasPrefix(s, "blue") {
+			hasBlue = true
+		}
+	}
+	if !hasBlue {
+		t.Fatalf("blue の手順が無い: %v", steps)
+	}
+}

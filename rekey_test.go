@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/yuniruyuni/yunirun/internal/alloc"
 	"github.com/yuniruyuni/yunirun/internal/config"
+	"github.com/yuniruyuni/yunirun/internal/manifest"
+	"github.com/yuniruyuni/yunirun/internal/render"
 	"github.com/yuniruyuni/yunirun/internal/system"
 )
 
@@ -201,5 +204,34 @@ func TestResetDBHealthcheckFailed(t *testing.T) {
 	}
 	if got := strings.Join(r.calls[1], " "); got != "systemctl reset-failed abcdef1234567890-*.service" {
 		t.Fatalf("2 回目: %q", got)
+	}
+}
+
+func TestHAProxySingletonEmitsOnlyBlue(t *testing.T) {
+	m, err := manifest.Parse([]byte(`{"app":{"singleton":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := render.HAProxy([]render.App{{
+		Name:     "bot",
+		Alloc:    alloc.Alloc{Frontend: 8300, Blue: 8301, Green: 8302},
+		Manifest: m,
+	}})
+	if !strings.Contains(cfg, "server blue 127.0.0.1:8301") {
+		t.Fatalf("server blue が無い:\n%s", cfg)
+	}
+	if strings.Contains(cfg, "server green") {
+		t.Fatalf("singleton なのに server green が出ている:\n%s", cfg)
+	}
+}
+
+func TestStopInactiveColorsStopsRemovedUnits(t *testing.T) {
+	r := &recordingRunner{}
+	stopInactiveColors(context.Background(), r, "yunirun-bot", "bot", []string{"blue", "green"}, []string{"blue"})
+	if len(r.calls) != 1 {
+		t.Fatalf("呼び出し回数が違う: %v", r.calls)
+	}
+	if got := strings.Join(r.calls[0], " "); got != "systemctl --user -M yunirun-bot@ stop bot-green.service" {
+		t.Fatalf("想定外のコマンド: %q", got)
 	}
 }

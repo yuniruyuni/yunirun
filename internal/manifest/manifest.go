@@ -17,8 +17,9 @@ import (
 
 // DefaultPort と DefaultHealth は、宣言が無いときに使う規約。
 const (
-	DefaultPort   = 3000
-	DefaultHealth = "/health"
+	DefaultPort             = 3000
+	DefaultHealth           = "/health"
+	DefaultDBMaxConnections = 50
 )
 
 // Manifest は yunirun.jsonc の内容。
@@ -63,6 +64,12 @@ type App struct {
 	// 不要な資格情報が生成される。既定は false で、必要なアプリだけが宣言する。
 	Database bool `json:"database"`
 
+	// DBMaxConnections はアプリ専用 PostgreSQL の max_connections。
+	//
+	// 0 (未指定) なら DefaultDBMaxConnections (50) を使う。blue/green 両系と
+	// 高頻度の取り込みや pg_dump が重なるアプリで上限を調整したいときに指定する。
+	DBMaxConnections int `json:"dbMaxConnections,omitempty"`
+
 	// Data はこのアプリがファイルを置く永続領域を使うか。
 	//
 	// 宣言すると、yunirun がホスト側にアプリ専用のディレクトリを作り、
@@ -83,6 +90,13 @@ type App struct {
 	// Server=false でも workloads で schedule 付きの oneshot を定義すれば
 	// cron 相当の定期実行が行える。
 	Server *bool `json:"server,omitempty"`
+
+	// Singleton はアプリ本体を blue の 1 系統だけで動かすか。
+	//
+	// WebSocket 常駐 Bot やアプリ内スケジューラのように、blue/green の 2 台が
+	// 同時に動くとイベントを二重処理してしまうが、/health による HAProxy 側の
+	// 死活監視は維持したいアプリ向け。既定は false (blue/green の 2 系統)。
+	Singleton bool `json:"singleton,omitempty"`
 
 	// Tmpfs は書き込みが要るが、デプロイを跨いで残さなくてよい場所。
 	//
@@ -121,6 +135,27 @@ func (a App) IsServer() bool {
 		return true
 	}
 	return *a.Server
+}
+
+// ActiveColors は稼働させる系統の一覧を返す。
+//
+// server=false なら空、singleton=true なら先頭 (blue) のみ、既定は全系統。
+func (a App) ActiveColors(all []string) []string {
+	if !a.IsServer() || len(all) == 0 {
+		return nil
+	}
+	if a.Singleton {
+		return all[:1]
+	}
+	return all
+}
+
+// EffectiveDBMaxConnections は PostgreSQL に渡す max_connections を返す。
+func (a App) EffectiveDBMaxConnections() int {
+	if a.DBMaxConnections > 0 {
+		return a.DBMaxConnections
+	}
+	return DefaultDBMaxConnections
 }
 
 // Workload はアプリ本体以外の実行単位。
@@ -233,6 +268,17 @@ func (m *Manifest) validate() error {
 	if m.App.DatabaseName != "" && !dbNameRE.MatchString(m.App.DatabaseName) {
 		// DB 名は SQL とファイルパスの両方に現れる。
 		return fmt.Errorf("DB 名に使えない文字が含まれています: %q", m.App.DatabaseName)
+	}
+	if !m.App.IsServer() && m.App.Singleton {
+		return fmt.Errorf("app.server=false と app.singleton=true は同時に指定できません")
+	}
+	if m.App.DBMaxConnections != 0 {
+		if !m.App.Database {
+			return fmt.Errorf("app.database=true でないアプリに app.dbMaxConnections は指定できません")
+		}
+		if m.App.DBMaxConnections < 10 || m.App.DBMaxConnections > 500 {
+			return fmt.Errorf("app.dbMaxConnections が範囲外です (10〜500): %d", m.App.DBMaxConnections)
+		}
 	}
 	for env, v := range m.App.Env {
 		if !envRE.MatchString(env) {

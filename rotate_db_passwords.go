@@ -9,6 +9,7 @@ import (
 
 	"github.com/yuniruyuni/yunirun/internal/alloc"
 	"github.com/yuniruyuni/yunirun/internal/config"
+	"github.com/yuniruyuni/yunirun/internal/render"
 	"github.com/yuniruyuni/yunirun/internal/system"
 )
 
@@ -21,6 +22,7 @@ func runRotateDBPasswords(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("rotate-db-passwords", flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultPath, "設定ファイル")
 	appFlag := fs.String("app", "", "特定のアプリだけ対象にする")
+	ownerFlag := fs.Bool("owner", false, "app ロールに加えて owner ロールのパスワードも入れ替える")
 	dryRun := fs.Bool("dry-run", false, "実際には変更しない")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -86,14 +88,46 @@ func runRotateDBPasswords(ctx context.Context, args []string) error {
 		}
 
 		if *dryRun {
-			fmt.Printf("  %s: app パスワードを入れ替えます (dry-run)\n", name)
+			target := "app"
+			if *ownerFlag {
+				target = "owner/app"
+			}
+			fmt.Printf("  %s: %s パスワードを入れ替えます (dry-run)\n", name, target)
 			rotated++
 			continue
 		}
 
+		sockDir := filepath.Join(cfg.DatabaseDir(), name, "sock")
+		if *ownerFlag {
+			newOwnerPW, err := system.NewPassword()
+			if err != nil {
+				return err
+			}
+			ownerSQL := fmt.Sprintf("ALTER ROLE \"%s\" WITH PASSWORD '%s';", names.Owner, newOwnerPW)
+			if _, err := r.RunEnv(ctx, []byte(ownerSQL), []string{"PGPASSWORD=" + ownerPW},
+				"psql", "-v", "ON_ERROR_STOP=1",
+				"-h", sockDir, "-U", names.Owner, "-d", names.Database); err != nil {
+				return fmt.Errorf("%s: owner の ALTER ROLE に失敗: %w", name, err)
+			}
+			if err := vault.Replace(ctx, names.SecretName("owner"), newOwnerPW); err != nil {
+				return fmt.Errorf("%s: owner パスワードの保存に失敗: %w", name, err)
+			}
+			if err := writeEnvFile(cfg.EnvPath(name, "migration.env"), map[string]string{"DB_PASSWORD": newOwnerPW}, 0, 0); err != nil {
+				return fmt.Errorf("%s: migration.env の書き出しに失敗: %w", name, err)
+			}
+			if err := writeEnvFile(cfg.EnvPath(name, "db.env"), map[string]string{
+				"POSTGRES_USER":     names.Owner,
+				"POSTGRES_PASSWORD": newOwnerPW,
+				"POSTGRES_DB":       names.Database,
+			}, 0, 0); err != nil {
+				return fmt.Errorf("%s: db.env の書き出しに失敗: %w", name, err)
+			}
+			ownerPW = newOwnerPW
+		}
+
 		// PostgreSQL 側を更新する。
 		conn := system.Conn{
-			SocketDir: filepath.Join(cfg.DatabaseDir(), name, "sock"),
+			SocketDir: sockDir,
 			Owner:     names.Owner,
 			Password:  ownerPW,
 		}
@@ -126,7 +160,7 @@ func runRotateDBPasswords(ctx context.Context, args []string) error {
 
 		// アプリのコンテナを再起動する。
 		user := alloc.User(name)
-		for _, color := range []string{"blue", "green"} {
+		for _, color := range m.App.ActiveColors(render.Colors) {
 			unit := fmt.Sprintf("%s-%s.service", name, color)
 			if _, err := r.Run(ctx, nil, "systemctl", "--user", "-M",
 				fmt.Sprintf("%s@", user), "restart", unit); err != nil {
@@ -135,7 +169,11 @@ func runRotateDBPasswords(ctx context.Context, args []string) error {
 			}
 		}
 
-		fmt.Printf("==> %s: app パスワードを入れ替えました\n", name)
+		target := "app"
+		if *ownerFlag {
+			target = "owner/app"
+		}
+		fmt.Printf("==> %s: %s パスワードを入れ替えました\n", name, target)
 		rotated++
 	}
 

@@ -253,7 +253,7 @@ func HAProxy(apps []App) string {
 		p("  option httpchk")
 		p("  http-check send meth GET uri %s ver HTTP/1.1 hdr Host localhost", a.Manifest.App.Health)
 		p("  http-check expect status 200")
-		for _, c := range Colors {
+		for _, c := range a.Manifest.App.ActiveColors(Colors) {
 			p("  server %s 127.0.0.1:%d check inter 3s fall 2 rise 3", c, a.Port(c))
 		}
 	}
