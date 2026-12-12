@@ -456,12 +456,22 @@ type AppInfo struct {
 	// false のアプリには HAProxy の経路が無い。ホスト側の死活確認
 	// (yuniruyuni.net の boot-selfcheck) はこれを見て、経路が無いことを
 	// 落ちていると取り違えないようにする。
-	Server    bool `json:"server"`
-	Singleton bool `json:"singleton,omitempty"`
+	Server    bool     `json:"server"`
+	Singleton bool     `json:"singleton,omitempty"`
+	Scheduled []string `json:"scheduled"`
 }
 
 func newAppInfo(a alloc.Alloc, m *manifest.Manifest) AppInfo {
+	// 外部の監視も実際に timer を生成するものだけを対象にする。
+	scheduled := []string{}
+	for name, w := range m.Workloads {
+		if name != "migration" && w.Schedule != "" {
+			scheduled = append(scheduled, name)
+		}
+	}
+	sort.Strings(scheduled)
 	return AppInfo{
+		Scheduled: scheduled,
 		Blue:      a.Blue,
 		Green:     a.Green,
 		Health:    m.App.Health,
@@ -483,7 +493,23 @@ func writeAppInfo(app string, a alloc.Alloc, m *manifest.Manifest) error {
 		return err
 	}
 	// 秘密は含まないので誰が読んでもよい。
-	return os.WriteFile(appInfoPath(app), b, 0o644)
+	path := appInfoPath(app)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".app-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // ensureEnvDir は env ファイルの置き場所を作る。

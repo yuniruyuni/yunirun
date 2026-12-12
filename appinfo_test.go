@@ -31,6 +31,16 @@ func TestAppInfoRecordsWhetherTheAppServes(t *testing.T) {
 	}
 }
 
+func TestScheduledInventory(t *testing.T) {
+	m, err := manifest.Parse([]byte(`{"app":{"server":false},"workloads":{"z":{"schedule":"02:10"},"a":{"schedule":"02:11"},"once":{},"migration":{}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(newAppInfo(alloc.Alloc{}, m).Scheduled, ","); got != "a,z" {
+		t.Fatal(got)
+	}
+}
+
 func TestAppInfoRecordsSingleton(t *testing.T) {
 	m, err := manifest.Parse([]byte(`{"app":{"singleton":true}}`))
 	if err != nil {

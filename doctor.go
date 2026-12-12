@@ -5,9 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/yuniruyuni/yunirun/internal/alloc"
 	"github.com/yuniruyuni/yunirun/internal/assume"
@@ -69,6 +71,21 @@ func runDoctor(ctx context.Context, args []string) error {
 	}
 
 	errs := assume.Verify(ctx, env)
+	// ホストが監視連携を導入した場合のみ。資格情報や収集側の DB は扱わない。
+	const check = "/etc/yunirun/check-monitoring"
+	if os.Geteuid() == 0 && *cfgPath == config.DefaultPath {
+		if _, err := os.Stat(check); err == nil {
+			checkCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(checkCtx, check, *appFlag)
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			if err := cmd.Run(); err != nil {
+				return fmt.Errorf("監視の整合性検査: %w", err)
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
 	if len(errs) == 0 {
 		checked := 0
 		for _, a := range assume.All() {
