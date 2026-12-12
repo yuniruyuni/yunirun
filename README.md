@@ -177,6 +177,10 @@ private リポジトリでも認証情報を置かずに済む。
 - **生成物は決定的。** 内容が同じなら毎回同じ文字列になる。そうでないと
   converge のたびに unit が書き換わり無用な再起動を招く
 
+## 外部の監視との連携
+
+converge は /run/yunirun/<app>/app.json に server・singleton と、timer のある workload 名の配列 scheduled（migration は除外）を公開する。ホストはこれを使い、converge の後に非同期で監視を設定できる。通常の設定で root が doctor を実行すると、ホストが /etc/yunirun/check-monitoring を設置している場合だけその検査も実行する。引数は対象アプリ名（全件なら空文字）。デプロイ経路は監視先の可用性に依存しない。
+
 ## コマンド
 
 | | 実行主体 | 頻度 | 内容 |
