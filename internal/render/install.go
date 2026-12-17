@@ -49,7 +49,7 @@ func InstallUnits(in InstallInput) []InstallFile {
 			}, []string{
 				"Type=oneshot",
 				"RemainAfterExit=true",
-				"ExecStart=" + in.Exe + " converge",
+				"ExecStart=" + in.Exe + " converge --service",
 			}, "multi-user.target"),
 		},
 		{

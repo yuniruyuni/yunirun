@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -141,8 +142,7 @@ func runStep(ctx context.Context, r system.Runner, step string, c stepCtx) error
 		// start は黙って何もしない。start にしていたところ、デプロイは
 		// 「宣言を反映」と表示しながら実際には収束せず、マニフェストの変更が
 		// 一切効かなくなっていた。
-		if _, err := r.Run(ctx, nil, "sudo", "--non-interactive",
-			"systemctl", "restart", "yunirun-converge.service"); err != nil {
+		if err := applyManifest(ctx, r, c.app); err != nil {
 			return fmt.Errorf("宣言を反映できません: %w", err)
 		}
 		// converge が unit を書き直したので割り当ても読み直す。
@@ -254,9 +254,48 @@ func healthy(ctx context.Context, client *http.Client, url string) bool {
 	return res.StatusCode >= 200 && res.StatusCode < 300
 }
 
-// imageRef は image の完全な参照を組み立てる。
-//
-// 宣言が空ならアプリ名、"/" を含まなければ owner を補い、含むならそのまま使う。
+// 共有 unit の成功だけでは自分の収束を保証しない。前回の結果を開いたまま
+// restart し、atomic rename で置き換わった新しい結果だけを信用する。
+func applyManifest(ctx context.Context, r system.Runner, app string) error {
+	path := convergeResultPath()
+	old, err := os.Open(path)
+	if err == nil {
+		defer old.Close()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := r.Run(ctx, nil, "sudo", "--non-interactive",
+		"systemctl", "restart", "yunirun-converge.service"); err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("収束結果を読めません (unit の --service を確認してください): %w", err)
+	}
+	defer f.Close()
+	if old != nil {
+		before, err := old.Stat()
+		if err != nil {
+			return err
+		}
+		after, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if os.SameFile(before, after) {
+			return fmt.Errorf("収束結果が更新されていません")
+		}
+	}
+	var succeeded []string
+	if err := json.NewDecoder(f).Decode(&succeeded); err != nil {
+		return err
+	}
+	if !slices.Contains(succeeded, app) {
+		return fmt.Errorf("%s の収束に失敗しました。yunirun-converge.service のログを確認してください", app)
+	}
+	return nil
+}
+
 // loadAppInfo は converge が置いた情報を読む。
 func loadAppInfo(app string) (*AppInfo, error) {
 	b, err := os.ReadFile(appInfoPath(app))
@@ -270,6 +309,9 @@ func loadAppInfo(app string) (*AppInfo, error) {
 	return &info, nil
 }
 
+// imageRef は image の完全な参照を組み立てる。
+//
+// 宣言が空ならアプリ名、"/" を含まなければ owner を補い、含むならそのまま使う。
 func imageRef(owner, app, declared string) string {
 	name := declared
 	if name == "" {
@@ -314,13 +356,14 @@ func saveSecrets(cfg *config.Config, app string, secrets map[string]string) erro
 	if secrets == nil {
 		return nil
 	}
+	// 全件を書き終えるまでは、別の deploy が起動した converge にも
+	// 書きかけの一式を見せない。
 	dir := inboxSecretsDir(app)
-	if err := os.RemoveAll(dir); err != nil {
+	tmp, err := os.MkdirTemp(inboxDir(app), ".secrets-*")
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
+	defer os.RemoveAll(tmp)
 	for name, body := range secrets {
 		// 名前と中身はここでも見る。converge まで運んでから弾くと、
 		// 何が悪いのかがデプロイのログに出ない。
@@ -330,11 +373,11 @@ func saveSecrets(cfg *config.Config, app string, secrets map[string]string) erro
 		if err := checkSecretBody(name, []byte(body)); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dir, name+".age"), []byte(body), 0o400); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, name+".age"), []byte(body), 0o400); err != nil {
 			return err
 		}
 	}
-	return nil
+	return replaceSecretSet(tmp, dir)
 }
 
 func saveTag(_ *config.Config, app, tag string) error {

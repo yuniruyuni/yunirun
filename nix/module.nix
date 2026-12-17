@@ -362,7 +362,7 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${cfg.package}/bin/yunirun converge";
+        ExecStart = "${cfg.package}/bin/yunirun converge --service";
       };
     };
 

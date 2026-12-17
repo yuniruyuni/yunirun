@@ -282,6 +282,12 @@ pkgs.testers.runNixOSTest {
             "printf %s 'plain' > /run/yunirun/alpha/inbox/secrets/OOPS.age"
         )
         machine.fail("yunirun converge </dev/null >/tmp/converge.log 2>&1")
+        # 共有 unit は別のアプリを巻き込まず、失敗したアプリを成功一覧に含めない。
+        converge(machine, "systemctl restart yunirun-converge.service")
+        machine.succeed(
+            'jq -e \'index("beta") != null and index("alpha") == null\' '
+            '/run/yunirun/converged.json'
+        )
         machine.succeed("rm -rf /run/yunirun/alpha/inbox/secrets")
         converge(machine)
 

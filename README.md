@@ -116,7 +116,16 @@ uid に写るため、最上段をその uid 所有にしておけば合わせ�
 converge は消さない。
 
 秘密は `secrets/<ENV_NAME>.age` というファイル名自体が宣言を兼ねるので、
-ここに列挙しない。deploy が暗号文のまま運び、復号は converge が行う。
+ここに列挙しない。deploy が暗号文のまま運び、converge は全件を復号できた場合だけ
+保存分を更新する。復号できなければ前回の保存分は残るが、そのアプリの deploy は
+失敗する。inbox に残る暗号文は正しい宛先に暗号化し直して再デプロイする。
+
+共有の systemd unit は `yunirun converge --service` を使う。アプリ単位の失敗は
+journal に記録し、共有処理の完了後に成功したアプリ名だけを
+`/run/yunirun/converged.json` に公開する。deploy は今回の結果に自分が含まれる
+場合だけ続行する。共有処理の失敗は全 deploy の失敗になる。全件の成否を終了コードで
+調べるには `yunirun converge` を直接実行する。NixOS 以外では更新時にバイナリと
+一緒に unit も更新すること。
 
 暗号化の宛先は `yunirun recipient` で表示できる。
 

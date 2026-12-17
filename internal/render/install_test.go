@@ -43,6 +43,13 @@ func TestSudoersUsesTheResolvedSystemctlPath(t *testing.T) {
 	}
 }
 
+func TestConvergeUnitPublishesAppResults(t *testing.T) {
+	f := fileNamed(t, InstallUnits(testInstall()), "/etc/systemd/system/yunirun-converge.service")
+	if !strings.Contains(f.Content, "ExecStart=/usr/local/bin/yunirun converge --service\n") {
+		t.Fatal("共有 unit がアプリごとの結果を公開しない")
+	}
+}
+
 // converge は RemainAfterExit=true で active (exited) のまま留まるため、
 // start では何も起きない。restart でなければ宣言の変更が反映されない。
 func TestSudoersAllowsRestartNotStartForConverge(t *testing.T) {

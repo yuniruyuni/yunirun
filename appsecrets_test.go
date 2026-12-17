@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yuniruyuni/yunirun/internal/config"
+	"github.com/yuniruyuni/yunirun/internal/system"
 )
 
 const armored = "-----BEGIN AGE ENCRYPTED FILE-----\nYWJj\n-----END AGE ENCRYPTED FILE-----\n"
@@ -38,22 +39,82 @@ func TestSecretBodyMustLookLikeAgeCiphertext(t *testing.T) {
 	}
 }
 
+func secretFixture(t *testing.T) (*config.Config, []byte) {
+	t.Helper()
+	useTempRuntimeDir(t)
+	key := newTestIdentity(t)
+	body, err := system.EncryptArmor("test-value", key.pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &config.Config{StateDir: t.TempDir(), SecretsKeyPath: key.path}, body
+}
+
+func TestReplaceSecretSetRestoresPreviousOnRenameFailure(t *testing.T) {
+	base := t.TempDir()
+	dst := filepath.Join(base, "current")
+	if err := os.Mkdir(dst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceSecretSet(filepath.Join(base, "missing"), dst); err == nil {
+		t.Fatal("存在しない一式に差し替えられた")
+	}
+	if _, err := os.Stat(dst); err != nil {
+		t.Fatalf("旧版を復元できない: %v", err)
+	}
+}
+
+func TestWrongRecipientRejectsWholeSetAndPreservesPreviousSecrets(t *testing.T) {
+	cfg, body := secretFixture(t)
+	if err := os.MkdirAll(inboxDir("beta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	save := func(secrets map[string]string) {
+		t.Helper()
+		if err := saveSecrets(cfg, "beta", secrets); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(map[string]string{"OLD": string(body)})
+	if _, err := adoptAppSecrets(cfg, "beta"); err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := system.EncryptArmor("wrong-value", newTestIdentity(t).pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save(map[string]string{"NEW": string(body), "TOKEN": string(wrong)})
+	if _, err := adoptAppSecrets(cfg, "beta"); err == nil {
+		t.Fatal("別の鍵宛ての暗号文を受け入れた")
+	}
+	old, err := loadAppSecrets(cfg, "beta")
+	if err != nil || len(old) != 1 || old["OLD"] != "test-value" {
+		t.Fatalf("前回の一式を復号できない: %v", err)
+	}
+	save(map[string]string{"NEW": string(body)})
+	if err := saveSecrets(cfg, "beta", map[string]string{"BAD": "plain"}); err == nil {
+		t.Fatal("平文を受け入れた")
+	}
+	got, err := adoptAppSecrets(cfg, "beta")
+	if err != nil || len(got) != 1 || got["NEW"] != "test-value" {
+		t.Fatalf("正常な再送分を引き取れない: %v", err)
+	}
+}
+
 // deploy が置いたものを converge が引き取る。inbox は tmpfs なので、引き取り先は
 // 再起動を跨いで残らなければならない。
 func TestAdoptAppSecretsSurvivesTheInboxBeingLost(t *testing.T) {
-	dir := t.TempDir()
-	cfg := &config.Config{StateDir: dir}
-	useTempRuntimeDir(t)
+	cfg, body := secretFixture(t)
 
 	src := inboxSecretsDir("beta")
 	if err := os.MkdirAll(src, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "TOKEN.age"), []byte(armored), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "TOKEN.age"), body, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := adoptAppSecrets(cfg, "beta"); err != nil {
+	if _, err := adoptAppSecrets(cfg, "beta"); err != nil {
 		t.Fatal(err)
 	}
 	stored := filepath.Join(appSecretsDir(cfg, "beta"), "TOKEN.age")
@@ -65,7 +126,7 @@ func TestAdoptAppSecretsSurvivesTheInboxBeingLost(t *testing.T) {
 	if err := os.RemoveAll(src); err != nil {
 		t.Fatal(err)
 	}
-	if err := adoptAppSecrets(cfg, "beta"); err != nil {
+	if _, err := adoptAppSecrets(cfg, "beta"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(stored); err != nil {
@@ -76,9 +137,7 @@ func TestAdoptAppSecretsSurvivesTheInboxBeingLost(t *testing.T) {
 // アプリ側で秘密を消したら、ホスト側からも消えてほしい。差分で足すだけだと
 // 消したはずの値が環境変数に残り続ける。
 func TestAdoptAppSecretsReplacesTheWholeSet(t *testing.T) {
-	dir := t.TempDir()
-	cfg := &config.Config{StateDir: dir}
-	useTempRuntimeDir(t)
+	cfg, body := secretFixture(t)
 
 	src := inboxSecretsDir("beta")
 	write := func(names ...string) {
@@ -89,18 +148,18 @@ func TestAdoptAppSecretsReplacesTheWholeSet(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, n := range names {
-			if err := os.WriteFile(filepath.Join(src, n+".age"), []byte(armored), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(src, n+".age"), body, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
 
 	write("OLD", "KEPT")
-	if err := adoptAppSecrets(cfg, "beta"); err != nil {
+	if _, err := adoptAppSecrets(cfg, "beta"); err != nil {
 		t.Fatal(err)
 	}
 	write("KEPT")
-	if err := adoptAppSecrets(cfg, "beta"); err != nil {
+	if _, err := adoptAppSecrets(cfg, "beta"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -115,25 +174,23 @@ func TestAdoptAppSecretsReplacesTheWholeSet(t *testing.T) {
 // 壊れたものが一つでもあれば、引き取り自体を止める。一部だけ新しいという
 // 状態にすると、どの値が効いているのか分からなくなる。
 func TestAdoptAppSecretsKeepsTheOldSetWhenSomethingIsBroken(t *testing.T) {
-	dir := t.TempDir()
-	cfg := &config.Config{StateDir: dir}
-	useTempRuntimeDir(t)
+	cfg, body := secretFixture(t)
 
 	src := inboxSecretsDir("beta")
 	if err := os.MkdirAll(src, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "GOOD.age"), []byte(armored), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "GOOD.age"), body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := adoptAppSecrets(cfg, "beta"); err != nil {
+	if _, err := adoptAppSecrets(cfg, "beta"); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := os.WriteFile(filepath.Join(src, "BAD.age"), []byte("not age"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := adoptAppSecrets(cfg, "beta"); err == nil {
+	if _, err := adoptAppSecrets(cfg, "beta"); err == nil {
 		t.Fatal("壊れた暗号文を受け入れた")
 	}
 	if _, err := os.Stat(filepath.Join(appSecretsDir(cfg, "beta"), "GOOD.age")); err != nil {
