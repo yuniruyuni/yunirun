@@ -419,12 +419,12 @@ in
       description = "yunirun: アプリごとの資源使用を出す";
       wantedBy = [ "multi-user.target" ];
       after = [ "yunirun-converge.service" ];
-      path = [ pkg ];
+      path = [ pkg pkgs.systemd ];
       serviceConfig = {
         ExecStart = "${pkg}/bin/yunirun usage";
         Restart = "always";
         RestartSec = "10s";
-        # 読むのは cgroup と台帳だけ。書くものは無い。
+        # cgroup・台帳・収束結果・systemd の状態を読む。書くものは無い。
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;

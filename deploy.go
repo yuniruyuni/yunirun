@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/yuniruyuni/yunirun/internal/config"
@@ -84,6 +85,22 @@ func runDeploy(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// 同じアプリの authfile・切替は配備完了まで排他。別アプリとは
+	// inbox の更新から systemd の restart 完了までだけ直列化する。
+	local, err := lockDeploy(ctx, inboxDir(app))
+	if err != nil {
+		return err
+	}
+	defer local.Close()
+	shared, err := lockDeploy(ctx, runtimeDir)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if shared != nil {
+			shared.Close()
+		}
+	}()
 	// 受け取ったマニフェストを状態として残す。converge はこれを使う。
 	if err := saveManifest(cfg, app, req.Manifest); err != nil {
 		return err
@@ -118,9 +135,38 @@ func runDeploy(ctx context.Context, args []string) error {
 		}); err != nil {
 			return err
 		}
+		if step == StepApplyManifest {
+			shared.Close()
+			shared = nil
+		}
 	}
 	fmt.Printf("==> 完了: %s:%s\n", image, tag)
 	return nil
+}
+
+func lockDeploy(ctx context.Context, dir string) (*os.File, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if err != syscall.EWOULDBLOCK {
+			f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // stepCtx は各手順が必要とするもの。
@@ -286,8 +332,8 @@ func applyManifest(ctx context.Context, r system.Runner, app string) error {
 			return fmt.Errorf("収束結果が更新されていません")
 		}
 	}
-	var succeeded []string
-	if err := json.NewDecoder(f).Decode(&succeeded); err != nil {
+	succeeded, err := readConvergence(ctx, r, f)
+	if err != nil {
 		return err
 	}
 	if !slices.Contains(succeeded, app) {
@@ -344,7 +390,7 @@ func appFromCurrentUser(cfg *config.Config) (string, error) {
 // このディレクトリは converge がアプリのユーザ所有で作る。stateDir は台帳や
 // 秘密が入っているので root 専用のままにしておく。
 func saveManifest(cfg *config.Config, app, content string) error {
-	return os.WriteFile(manifestPath(cfg, app), []byte(content), 0o644)
+	return system.WriteFileAtomic(manifestPath(cfg, app), []byte(content), 0o644)
 }
 
 // saveSecrets は受け取った暗号文を converge へ渡すために置く。

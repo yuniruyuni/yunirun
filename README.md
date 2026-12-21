@@ -121,11 +121,16 @@ converge は消さない。
 失敗する。inbox に残る暗号文は正しい宛先に暗号化し直して再デプロイする。
 
 共有の systemd unit は `yunirun converge --service` を使う。アプリ単位の失敗は
-journal に記録し、共有処理の完了後に成功したアプリ名だけを
+journal に記録し、共有処理の完了後に成功したアプリ名と unit の起動 ID を
 `/run/yunirun/converged.json` に公開する。deploy は今回の結果に自分が含まれる
 場合だけ続行する。共有処理の失敗は全 deploy の失敗になる。全件の成否を終了コードで
 調べるには `yunirun converge` を直接実行する。NixOS 以外では更新時にバイナリと
 一緒に unit も更新すること。
+
+`doctor` は共有 unit の状態・起動 ID と成功一覧を照合する。監視有効時は
+`usage` が同じ判定を `yunirun_converge_failed{scope,app}` に出す。共有失敗や
+結果の欠落は shared、個別失敗は app ごとに通知する。修正後は共有 unit を
+再実行する（直接実行は unit の結果を更新しない）。
 
 暗号化の宛先は `yunirun recipient` で表示できる。
 

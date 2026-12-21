@@ -30,12 +30,16 @@ type convergeRunner struct {
 	restart func() error
 }
 
-func (r *convergeRunner) Run(_ context.Context, _ []byte, _ string, _ ...string) ([]byte, error) {
+func (r *convergeRunner) Run(_ context.Context, _ []byte, name string, _ ...string) ([]byte, error) {
+	if name == "systemctl" {
+		return []byte("ActiveState=active\nInvocationID=test\n"), nil
+	}
 	return nil, r.restart()
 }
 
 func TestDeployRequiresFreshSuccessForItsOwnApp(t *testing.T) {
 	useTempRuntimeDir(t)
+	t.Setenv("INVOCATION_ID", "test")
 	failed := []error{errors.New("alpha: wrong recipient")}
 	if err := finishConverge(false, []string{"beta"}, failed); err == nil {
 		t.Fatal("手動の converge が部分失敗を隠した")

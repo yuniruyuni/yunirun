@@ -285,11 +285,16 @@ pkgs.testers.runNixOSTest {
         # 共有 unit は別のアプリを巻き込まず、失敗したアプリを成功一覧に含めない。
         converge(machine, "systemctl restart yunirun-converge.service")
         machine.succeed(
-            'jq -e \'index("beta") != null and index("alpha") == null\' '
+            'jq -e \'.succeeded | index("beta") != null and index("alpha") == null\' '
             '/run/yunirun/converged.json'
         )
+        machine.fail("yunirun doctor --app alpha")
+        machine.succeed("yunirun doctor --app beta")
+        machine.succeed("yunirun usage --once | grep -F 'app=\"alpha\"} 1'")
         machine.succeed("rm -rf /run/yunirun/alpha/inbox/secrets")
-        converge(machine)
+        converge(machine, "systemctl restart yunirun-converge.service")
+        machine.succeed("yunirun doctor")
+        machine.succeed("yunirun usage --once | grep -F 'app=\"alpha\"} 0'")
 
     with subtest("止めるだけで消さない"):
         # 宣言の書き間違いでデータが飛ぶのは割に合わない。片付けは

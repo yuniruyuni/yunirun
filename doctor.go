@@ -74,6 +74,13 @@ func runDoctor(ctx context.Context, args []string) error {
 	// ホストが監視連携を導入した場合のみ。資格情報や収集側の DB は扱わない。
 	const check = "/etc/yunirun/check-monitoring"
 	if os.Geteuid() == 0 && *cfgPath == config.DefaultPath {
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			return err
+		}
+		if _, err := convergenceStatus(ctx, system.ExecRunner{}, cfg.Names(), *appFlag); err != nil {
+			errs = append(errs, err)
+		}
 		if _, err := os.Stat(check); err == nil {
 			checkCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 			defer cancel()

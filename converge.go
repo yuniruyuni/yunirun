@@ -159,7 +159,7 @@ func finishConverge(service bool, succeeded []string, failed []error) error {
 			return err
 		}
 		// 公開済みの設定にあるアプリ名だけ。エラーの詳細や割り当ては含めない。
-		b, err := json.Marshal(succeeded)
+		b, err := json.Marshal(convergenceResult{Invocation: os.Getenv("INVOCATION_ID"), Succeeded: succeeded})
 		if err != nil {
 			return err
 		}
@@ -609,7 +609,7 @@ func loadManifest(cfg *config.Config, app string) (*manifest.Manifest, error) {
 		if _, err := manifest.Parse(b); err != nil {
 			return nil, fmt.Errorf("%s の宣言を読めません: %w", app, err)
 		}
-		if err := os.WriteFile(stored, b, 0o600); err != nil {
+		if err := system.WriteFileAtomic(stored, b, 0o600); err != nil {
 			return nil, err
 		}
 	}
