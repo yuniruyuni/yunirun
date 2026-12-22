@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -22,6 +23,45 @@ func (r *recordingRunner) Run(_ context.Context, _ []byte, name string, args ...
 // 環境変数の中身はここでは記録しない。
 func (r *recordingRunner) RunEnv(ctx context.Context, stdin []byte, _ []string, name string, args ...string) ([]byte, error) {
 	return r.Run(ctx, stdin, name, args...)
+}
+
+type convergeRunner struct {
+	recordingRunner
+	restart func() error
+}
+
+func (r *convergeRunner) Run(_ context.Context, _ []byte, name string, _ ...string) ([]byte, error) {
+	if name == "systemctl" {
+		return []byte("ActiveState=active\nInvocationID=test\n"), nil
+	}
+	return nil, r.restart()
+}
+
+func TestDeployRequiresFreshSuccessForItsOwnApp(t *testing.T) {
+	useTempRuntimeDir(t)
+	t.Setenv("INVOCATION_ID", "test")
+	failed := []error{errors.New("alpha: wrong recipient")}
+	if err := finishConverge(false, []string{"beta"}, failed); err == nil {
+		t.Fatal("手動の converge が部分失敗を隠した")
+	}
+	r := &convergeRunner{restart: func() error {
+		return finishConverge(true, []string{"beta"}, failed)
+	}}
+	if err := applyManifest(t.Context(), r, "beta"); err != nil {
+		t.Fatalf("alpha の失敗で beta が止まった: %v", err)
+	}
+	if err := applyManifest(t.Context(), r, "alpha"); err == nil {
+		t.Fatal("失敗した alpha の deploy が進んだ")
+	}
+	r.restart = func() error { return nil }
+	if err := applyManifest(t.Context(), r, "beta"); err == nil {
+		t.Fatal("前回の結果を再利用した")
+	}
+	shared := errors.New("HAProxy failed")
+	r.restart = func() error { return shared }
+	if err := applyManifest(t.Context(), r, "beta"); !errors.Is(err, shared) {
+		t.Fatalf("共有部分の失敗を見逃した: %v", err)
+	}
 }
 
 func TestImageRefDefaultsToAppName(t *testing.T) {
@@ -52,13 +92,13 @@ func TestImageRefKeepsFullyQualifiedReference(t *testing.T) {
 // 実際にこれで DB 名の変更が反映されず migration が落ちた。restart であることを
 // 固定する。
 func TestApplyManifestRestartsConvergeInsteadOfStartingIt(t *testing.T) {
+	useTempRuntimeDir(t)
 	r := &recordingRunner{}
 	info := &AppInfo{}
 	err := runStep(context.Background(), r, StepApplyManifest, stepCtx{
 		app: "template", info: &info,
 	})
-	// loadAppInfo は本物のファイルを読むので失敗しうる。見たいのは発行された
-	// コマンドの方なので、そこは問わない。
+	// 偽の runner は結果を公開しない。ここではコマンドだけを見る。
 	_ = err
 
 	var found bool

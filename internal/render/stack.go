@@ -334,6 +334,13 @@ func alertRules() []alertRule {
 			NoData:  "NoData",
 		},
 		{
+			UID: "yunirun-converge-failed", Title: "共有処理またはアプリの収束失敗",
+			Expr: `max by (scope, app) (yunirun_converge_failed{job="units"})`,
+			Op:   "gt", Threshold: "0", For: "2m", Severity: "critical",
+			Summary: "収束失敗: {{ $labels.scope }} / {{ $labels.app }}",
+			NoData:  "Alerting",
+		},
+		{
 			UID: "yunirun-backup-stale", Title: "バックアップが取れていない",
 			// 「失敗した」ではなく「成功していない」を見る。失敗を見ると、
 			// そもそも動かなかった場合を取りこぼす。timer が止まっていても

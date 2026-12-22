@@ -110,17 +110,18 @@ func runUsage(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cfg, err := config.Load(*cfgPath)
-	if err != nil {
-		return err
-	}
-
 	body := func() (string, error) {
+		// 長寿命の exporter でも配備対象の追加・削除を追う。
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			return "", err
+		}
 		allocs, err := cfg.Allocs()
 		if err != nil {
 			return "", err
 		}
-		return renderUsage(targets(cfg, allocs)), nil
+		status, _ := convergenceStatus(ctx, system.ExecRunner{}, cfg.Names(), "")
+		return renderUsage(targets(cfg, allocs)) + status, nil
 	}
 
 	if *once {

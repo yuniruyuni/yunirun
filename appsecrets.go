@@ -72,24 +72,30 @@ func checkSecretBody(name string, b []byte) error {
 //
 // 引き取りは一時ディレクトリを作ってから差し替える。途中で失敗したときに、
 // 一部だけ新しいという状態を残さないため。
-func adoptAppSecrets(cfg *config.Config, app string) error {
+func adoptAppSecrets(cfg *config.Config, app string) (map[string]string, error) {
 	src := inboxSecretsDir(app)
-	ents, err := os.ReadDir(src)
+	inbox, err := os.Open(src)
 	if os.IsNotExist(err) {
 		// deploy が運んでこなかった。既に引き取ってあるものを使う。
-		return nil
+		return loadAppSecrets(cfg, app)
 	}
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	defer inbox.Close()
+	ents, err := inbox.ReadDir(-1)
+	if err != nil {
+		return nil, err
 	}
 
 	dst := appSecretsDir(cfg, app)
-	tmp := dst + ".new"
-	if err := os.RemoveAll(tmp); err != nil {
-		return err
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return nil, err
 	}
-	if err := os.MkdirAll(tmp, 0o700); err != nil {
-		return err
+	tmp, err := os.MkdirTemp(filepath.Dir(dst), ".new-*")
+	if err != nil {
+		return nil, err
 	}
 	defer os.RemoveAll(tmp)
 
@@ -99,31 +105,73 @@ func adoptAppSecrets(cfg *config.Config, app string) error {
 		}
 		name := strings.TrimSuffix(e.Name(), ".age")
 		if err := checkSecretName(name); err != nil {
-			return err
+			return nil, err
 		}
 		b, err := os.ReadFile(filepath.Join(src, e.Name()))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := checkSecretBody(name, b); err != nil {
-			return err
+			return nil, err
 		}
 		if err := os.WriteFile(filepath.Join(tmp, name+".age"), b, 0o400); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	if err := os.RemoveAll(dst); err != nil {
+	// 一覧取得とコピーの間に別の deploy が入れ替えたら、世代を混ぜずに止める。
+	before, err := inbox.Stat()
+	if err != nil {
+		return nil, err
+	}
+	after, err := os.Stat(src)
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(before, after) {
+		return nil, fmt.Errorf("%s の秘密が引き取り中に更新されました", app)
+	}
+
+	// 形式が正しくても宛先違いや破損はあり得る。検証した暗号文だけを
+	// 保存し、同じ復号結果を env に使う。失敗時は旧版で成功扱いにしない。
+	values, err := decryptAppSecrets(cfg, app, tmp)
+	if err != nil {
+		return nil, err
+	}
+	if err := replaceSecretSet(tmp, dst); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+// 旧版を公開場所で一件ずつ消すと、別の収束が半端な一式を引き取ってしまう。
+// 同じファイルシステムに退避してから入れ替え、失敗時には旧版を戻す。
+func replaceSecretSet(tmp, dst string) error {
+	backup := tmp + ".old"
+	if err := os.Rename(dst, backup); err != nil {
+		if os.IsNotExist(err) {
+			return os.Rename(tmp, dst)
+		}
 		return err
 	}
-	return os.Rename(tmp, dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		if restoreErr := os.Rename(backup, dst); restoreErr != nil {
+			return fmt.Errorf("秘密の更新失敗: %w (旧版 %s の復元にも失敗: %w)", err, backup, restoreErr)
+		}
+		return err
+	}
+	return os.RemoveAll(backup)
 }
 
 // loadAppSecrets は保存してある暗号文を復号して返す。
 func loadAppSecrets(cfg *config.Config, app string) (map[string]string, error) {
-	dir := appSecretsDir(cfg, app)
+	return decryptAppSecrets(cfg, app, appSecretsDir(cfg, app))
+}
+
+func decryptAppSecrets(cfg *config.Config, app, dir string) (map[string]string, error) {
 	ents, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
+	// 未配置は許すが、検証中の一時ディレクトリの消失は失敗とする。
+	if os.IsNotExist(err) && dir == appSecretsDir(cfg, app) {
 		return nil, nil
 	}
 	if err != nil {

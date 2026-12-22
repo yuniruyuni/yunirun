@@ -11,7 +11,9 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/yuniruyuni/yunirun/internal/config"
@@ -83,6 +85,22 @@ func runDeploy(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// 同じアプリの authfile・切替は配備完了まで排他。別アプリとは
+	// inbox の更新から systemd の restart 完了までだけ直列化する。
+	local, err := lockDeploy(ctx, inboxDir(app))
+	if err != nil {
+		return err
+	}
+	defer local.Close()
+	shared, err := lockDeploy(ctx, runtimeDir)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if shared != nil {
+			shared.Close()
+		}
+	}()
 	// 受け取ったマニフェストを状態として残す。converge はこれを使う。
 	if err := saveManifest(cfg, app, req.Manifest); err != nil {
 		return err
@@ -117,9 +135,38 @@ func runDeploy(ctx context.Context, args []string) error {
 		}); err != nil {
 			return err
 		}
+		if step == StepApplyManifest {
+			shared.Close()
+			shared = nil
+		}
 	}
 	fmt.Printf("==> 完了: %s:%s\n", image, tag)
 	return nil
+}
+
+func lockDeploy(ctx context.Context, dir string) (*os.File, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if err != syscall.EWOULDBLOCK {
+			f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // stepCtx は各手順が必要とするもの。
@@ -141,8 +188,7 @@ func runStep(ctx context.Context, r system.Runner, step string, c stepCtx) error
 		// start は黙って何もしない。start にしていたところ、デプロイは
 		// 「宣言を反映」と表示しながら実際には収束せず、マニフェストの変更が
 		// 一切効かなくなっていた。
-		if _, err := r.Run(ctx, nil, "sudo", "--non-interactive",
-			"systemctl", "restart", "yunirun-converge.service"); err != nil {
+		if err := applyManifest(ctx, r, c.app); err != nil {
 			return fmt.Errorf("宣言を反映できません: %w", err)
 		}
 		// converge が unit を書き直したので割り当ても読み直す。
@@ -254,9 +300,48 @@ func healthy(ctx context.Context, client *http.Client, url string) bool {
 	return res.StatusCode >= 200 && res.StatusCode < 300
 }
 
-// imageRef は image の完全な参照を組み立てる。
-//
-// 宣言が空ならアプリ名、"/" を含まなければ owner を補い、含むならそのまま使う。
+// 共有 unit の成功だけでは自分の収束を保証しない。前回の結果を開いたまま
+// restart し、atomic rename で置き換わった新しい結果だけを信用する。
+func applyManifest(ctx context.Context, r system.Runner, app string) error {
+	path := convergeResultPath()
+	old, err := os.Open(path)
+	if err == nil {
+		defer old.Close()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := r.Run(ctx, nil, "sudo", "--non-interactive",
+		"systemctl", "restart", "yunirun-converge.service"); err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("収束結果を読めません (unit の --service を確認してください): %w", err)
+	}
+	defer f.Close()
+	if old != nil {
+		before, err := old.Stat()
+		if err != nil {
+			return err
+		}
+		after, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if os.SameFile(before, after) {
+			return fmt.Errorf("収束結果が更新されていません")
+		}
+	}
+	succeeded, err := readConvergence(ctx, r, f)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(succeeded, app) {
+		return fmt.Errorf("%s の収束に失敗しました。yunirun-converge.service のログを確認してください", app)
+	}
+	return nil
+}
+
 // loadAppInfo は converge が置いた情報を読む。
 func loadAppInfo(app string) (*AppInfo, error) {
 	b, err := os.ReadFile(appInfoPath(app))
@@ -270,6 +355,9 @@ func loadAppInfo(app string) (*AppInfo, error) {
 	return &info, nil
 }
 
+// imageRef は image の完全な参照を組み立てる。
+//
+// 宣言が空ならアプリ名、"/" を含まなければ owner を補い、含むならそのまま使う。
 func imageRef(owner, app, declared string) string {
 	name := declared
 	if name == "" {
@@ -302,7 +390,7 @@ func appFromCurrentUser(cfg *config.Config) (string, error) {
 // このディレクトリは converge がアプリのユーザ所有で作る。stateDir は台帳や
 // 秘密が入っているので root 専用のままにしておく。
 func saveManifest(cfg *config.Config, app, content string) error {
-	return os.WriteFile(manifestPath(cfg, app), []byte(content), 0o644)
+	return system.WriteFileAtomic(manifestPath(cfg, app), []byte(content), 0o644)
 }
 
 // saveSecrets は受け取った暗号文を converge へ渡すために置く。
@@ -314,13 +402,14 @@ func saveSecrets(cfg *config.Config, app string, secrets map[string]string) erro
 	if secrets == nil {
 		return nil
 	}
+	// 全件を書き終えるまでは、別の deploy が起動した converge にも
+	// 書きかけの一式を見せない。
 	dir := inboxSecretsDir(app)
-	if err := os.RemoveAll(dir); err != nil {
+	tmp, err := os.MkdirTemp(inboxDir(app), ".secrets-*")
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
+	defer os.RemoveAll(tmp)
 	for name, body := range secrets {
 		// 名前と中身はここでも見る。converge まで運んでから弾くと、
 		// 何が悪いのかがデプロイのログに出ない。
@@ -330,11 +419,11 @@ func saveSecrets(cfg *config.Config, app string, secrets map[string]string) erro
 		if err := checkSecretBody(name, []byte(body)); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dir, name+".age"), []byte(body), 0o400); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, name+".age"), []byte(body), 0o400); err != nil {
 			return err
 		}
 	}
-	return nil
+	return replaceSecretSet(tmp, dir)
 }
 
 func saveTag(_ *config.Config, app, tag string) error {

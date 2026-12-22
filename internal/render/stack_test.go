@@ -332,6 +332,7 @@ func TestAlertRulesCoverDiskAndBackup(t *testing.T) {
 		"yunirun-metrics-blind":   false,
 		"yunirun-disk-low":        false,
 		"yunirun-backup-stale":    false,
+		"yunirun-converge-failed": false,
 		"yunirun-textfile-broken": false,
 	}
 	for _, r := range alertRules() {

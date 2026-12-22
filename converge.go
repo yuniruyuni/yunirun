@@ -32,6 +32,7 @@ var runtimeDir = "/run/yunirun"
 func runConverge(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("converge", flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultPath, "設定ファイル")
+	service := fs.Bool("service", false, "共有 unit 用: アプリごとの成否を deploy に渡す")
 	haproxyOut := fs.String("haproxy-out", "/etc/yunirun/haproxy.cfg", "生成する HAProxy 設定")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -78,6 +79,7 @@ func runConverge(ctx context.Context, args []string) error {
 	// コンテナへの経路が切れて停止する。宣言が読めないことと、既に動いている
 	// ものを止めてよいことは別。
 	var apps []render.App
+	succeeded := make([]string, 0, len(cfg.Apps))
 	var failed []error
 	for _, name := range cfg.Names() {
 		a := allocs[name]
@@ -91,6 +93,7 @@ func runConverge(ctx context.Context, args []string) error {
 			}
 			continue
 		}
+		succeeded = append(succeeded, name)
 		apps = append(apps, app)
 		fmt.Printf("==> %s (uid=%d frontend=%d)\n", name, a.UID, a.Frontend)
 	}
@@ -143,6 +146,25 @@ func runConverge(ctx context.Context, args []string) error {
 		return err
 	}
 
+	// 共有部分がすべて成功した後だけ結果を公開する。個別のエラーは上で
+	// journal に記録済み。手動の converge は従来どおり全件の成否を返す。
+	return finishConverge(*service, succeeded, failed)
+}
+
+func convergeResultPath() string { return filepath.Join(runtimeDir, "converged.json") }
+
+func finishConverge(service bool, succeeded []string, failed []error) error {
+	if service {
+		if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
+			return err
+		}
+		// 公開済みの設定にあるアプリ名だけ。エラーの詳細や割り当ては含めない。
+		b, err := json.Marshal(convergenceResult{Invocation: os.Getenv("INVOCATION_ID"), Succeeded: succeeded})
+		if err != nil {
+			return err
+		}
+		return system.WriteFileAtomic(convergeResultPath(), b, 0o644)
+	}
 	if len(failed) > 0 {
 		return fmt.Errorf("%d 個のアプリを収束できませんでした: %w", len(failed), errors.Join(failed...))
 	}
@@ -152,13 +174,16 @@ func runConverge(ctx context.Context, args []string) error {
 // previousApp は収束に失敗したアプリについて、HAProxy の経路だけを保つための
 // 最小限の情報を返す。
 //
-// マニフェストが読めない状態なので、ポートとヘルスパスは既定値を使う。既に
-// 動いているコンテナが別のポートを使っていれば経路は復旧しないが、少なくとも
-// 他のアプリの設定を巻き込んで消すことはない。
+// 失敗した宣言ではなく、前回公開したルーティング情報を優先する。
 func previousApp(cfg *config.Config, name string, a alloc.Alloc) (render.App, bool) {
 	m, err := manifest.Parse([]byte("{}"))
 	if err != nil {
 		return render.App{}, false
+	}
+	if info, err := loadAppInfo(name); err == nil && info.Health != "" {
+		m.App.Health = info.Health
+		m.App.Server = &info.Server
+		m.App.Singleton = info.Singleton
 	}
 	return render.App{
 		Name:     name,
@@ -200,7 +225,8 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 		return render.App{}, err
 	}
 	// 暗号文も宣言と同じく deploy が運んでくる。同じ場所で引き取る。
-	if err := adoptAppSecrets(cfg, name); err != nil {
+	appSecrets, err := adoptAppSecrets(cfg, name)
+	if err != nil {
 		return render.App{}, err
 	}
 
@@ -215,13 +241,6 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 
 	// アプリ固有の秘密を集める。
 	runtimeEnvVars := map[string]string{}
-
-	// 秘密はアプリ側 (secrets/<ENV>.age) に暗号文として置く。deploy が
-	// そのまま運び、ここで初めて復号する。
-	appSecrets, err := loadAppSecrets(cfg, name)
-	if err != nil {
-		return render.App{}, err
-	}
 	for envName, v := range appSecrets {
 		runtimeEnvVars[envName] = v
 	}
@@ -269,18 +288,6 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 	} else if err := os.Remove(runtimeEnv); err != nil && !os.IsNotExist(err) {
 		// 秘密が全部消えたら実体も消す。残すと、宣言から外したはずの値が
 		// ディスク上に居座り続ける。
-		return render.App{}, err
-	}
-
-	// deploy が読むための情報を tmpfs へ置く。
-	//
-	// deploy はアプリのユーザで動くので、root 専用の stateDir 配下 (台帳など) を
-	// 読めない。そもそも deploy に必要なのは自分のポートだけで、他アプリの割り当てを
-	// 含む台帳全体を見せる理由が無い。
-	if err := writeAppInfo(name, a, m); err != nil {
-		return render.App{}, err
-	}
-	if err := ensureInbox(name, a); err != nil {
 		return render.App{}, err
 	}
 
@@ -350,6 +357,10 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 	}
 	// ファイルを置いて daemon-reload しただけでは timer は動かない。
 	if err := system.EnableUserTimers(ctx, r, a.UID, timers); err != nil {
+		return render.App{}, err
+	}
+	// 旧経路を失わないように、全手順に成功したアプリだけ公開する。
+	if err := writeAppInfo(name, a, m); err != nil {
 		return render.App{}, err
 	}
 	return ra, nil
@@ -593,7 +604,7 @@ func loadManifest(cfg *config.Config, app string) (*manifest.Manifest, error) {
 		if _, err := manifest.Parse(b); err != nil {
 			return nil, fmt.Errorf("%s の宣言を読めません: %w", app, err)
 		}
-		if err := os.WriteFile(stored, b, 0o600); err != nil {
+		if err := system.WriteFileAtomic(stored, b, 0o600); err != nil {
 			return nil, err
 		}
 	}
