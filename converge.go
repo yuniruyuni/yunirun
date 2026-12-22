@@ -174,13 +174,16 @@ func finishConverge(service bool, succeeded []string, failed []error) error {
 // previousApp は収束に失敗したアプリについて、HAProxy の経路だけを保つための
 // 最小限の情報を返す。
 //
-// マニフェストが読めない状態なので、ポートとヘルスパスは既定値を使う。既に
-// 動いているコンテナが別のポートを使っていれば経路は復旧しないが、少なくとも
-// 他のアプリの設定を巻き込んで消すことはない。
+// 失敗した宣言ではなく、前回公開したルーティング情報を優先する。
 func previousApp(cfg *config.Config, name string, a alloc.Alloc) (render.App, bool) {
 	m, err := manifest.Parse([]byte("{}"))
 	if err != nil {
 		return render.App{}, false
+	}
+	if info, err := loadAppInfo(name); err == nil && info.Health != "" {
+		m.App.Health = info.Health
+		m.App.Server = &info.Server
+		m.App.Singleton = info.Singleton
 	}
 	return render.App{
 		Name:     name,

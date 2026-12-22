@@ -13,6 +13,26 @@
 
 let
   haproxyImage = import ./haproxy-image.nix { inherit pkgs; };
+  appImage = pkgs.dockerTools.buildImage {
+    name = "localhost/fixture";
+    tag = "current";
+    copyToRoot = pkgs.buildEnv {
+      name = "fixture-root";
+      paths = [ pkgs.busybox (pkgs.writeTextDir "www/ready" "serving") ];
+    };
+    config.Cmd = [ "/bin/httpd" "-f" "-p" "3000" "-h" "/www" ];
+  };
+  # 外部レジストリのみ代替。タグ付け・unit・ヘルスチェックは実物を使う。
+  registry = pkgs.writeShellScriptBin "podman" ''
+    set -eu
+    case "$1" in
+      login) exit 0 ;;
+      pull)
+        /run/current-system/sw/bin/podman load -i ${appImage}
+        exec /run/current-system/sw/bin/podman tag localhost/fixture:current "$4" ;;
+      *) exec /run/current-system/sw/bin/podman "$@" ;;
+    esac
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "yunirun-converge";
@@ -276,6 +296,27 @@ pkgs.testers.runNixOSTest {
         machine.succeed("test ! -f /var/lib/yunirun-env/alpha/runtime.env")
         machine.succeed("test ! -e /var/lib/yunirun/appsecrets/alpha/API_TOKEN.age")
 
+    import json
+    import shlex
+
+    def deploy(app, health="/ready"):
+        uid = machine.succeed(f"id -u yunirun-{app}").strip()
+        payload = json.dumps({"manifest": json.dumps({"app": {"health": health}})})
+        return (
+            f"printf %s {shlex.quote(payload)} | systemd-run --uid {uid}"
+            f" --setenv XDG_RUNTIME_DIR=/run/user/{uid}"
+            " --setenv PATH=${registry}/bin:/run/wrappers/bin:/run/current-system/sw/bin"
+            " --pipe --wait --quiet --collect /run/current-system/sw/bin/yunirun deploy vm"
+        )
+
+    def serving(port):
+        machine.wait_until_succeeds(f"curl -sf http://127.0.0.1:{port}/ready | grep -qx serving", timeout=90)
+
+    with subtest("CLI と共有 unit は同じバイナリを使用"):
+        machine.succeed('systemctl show -p ExecStart yunirun-converge | grep -F "$(realpath $(which yunirun)) converge --service"')
+        machine.succeed(deploy("alpha"))
+        serving(8100)
+
     with subtest("age の暗号文でないものは受け付けない"):
         machine.succeed("mkdir -p /run/yunirun/alpha/inbox/secrets")
         machine.succeed(
@@ -288,13 +329,36 @@ pkgs.testers.runNixOSTest {
             'jq -e \'.succeeded | index("beta") != null and index("alpha") == null\' '
             '/run/yunirun/converged.json'
         )
+        machine.fail(deploy("alpha", "/broken") + " >/tmp/rejected 2>&1")
+        machine.succeed("grep -F 'alpha の収束に失敗' /tmp/rejected")
+        machine.succeed(deploy("beta"))
+        serving(8110)
+        serving(8100)
         machine.fail("yunirun doctor --app alpha")
         machine.succeed("yunirun doctor --app beta")
         machine.succeed("yunirun usage --once | grep -F 'app=\"alpha\"} 1'")
         machine.succeed("rm -rf /run/yunirun/alpha/inbox/secrets")
-        converge(machine, "systemctl restart yunirun-converge.service")
+        machine.succeed(deploy("alpha"))
+        serving(8100)
         machine.succeed("yunirun doctor")
         machine.succeed("yunirun usage --once | grep -F 'app=\"alpha\"} 0'")
+
+    with subtest("共有失敗・古い結果・破損結果を成功と誤認しない"):
+        unit = "yunirun-converge.service"
+        result = "/run/yunirun/converged.json"
+        machine.succeed(f"cp {result} /tmp/old-result")
+        machine.succeed("mkdir -p /run/systemd/system/yunirun-converge.service.d; echo -e '[Service]\\nExecStartPre=/run/current-system/sw/bin/false' > /run/systemd/system/yunirun-converge.service.d/test.conf; systemctl daemon-reload")
+        machine.fail(deploy("beta"))
+        machine.succeed(f"systemctl is-failed {unit}")
+        machine.succeed("yunirun usage --once | grep -F 'scope=\"shared\"' | grep ' 1$'")
+        machine.succeed("rm /run/systemd/system/yunirun-converge.service.d/test.conf; systemctl daemon-reload")
+        converge(machine, f"systemctl restart {unit}")
+        machine.succeed(f"cp /tmp/old-result {result}")
+        machine.fail("yunirun doctor --app beta")
+        machine.succeed(f"echo corrupt > {result}")
+        machine.fail("yunirun doctor --app beta")
+        converge(machine, f"systemctl restart {unit}")
+        machine.succeed("yunirun doctor")
 
     with subtest("止めるだけで消さない"):
         # 宣言の書き間違いでデータが飛ぶのは割に合わない。片付けは
