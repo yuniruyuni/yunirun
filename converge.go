@@ -291,18 +291,6 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 		return render.App{}, err
 	}
 
-	// deploy が読むための情報を tmpfs へ置く。
-	//
-	// deploy はアプリのユーザで動くので、root 専用の stateDir 配下 (台帳など) を
-	// 読めない。そもそも deploy に必要なのは自分のポートだけで、他アプリの割り当てを
-	// 含む台帳全体を見せる理由が無い。
-	if err := writeAppInfo(name, a, m); err != nil {
-		return render.App{}, err
-	}
-	if err := ensureInbox(name, a); err != nil {
-		return render.App{}, err
-	}
-
 	ra := render.App{
 		Name:     name,
 		User:     user,
@@ -369,6 +357,10 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 	}
 	// ファイルを置いて daemon-reload しただけでは timer は動かない。
 	if err := system.EnableUserTimers(ctx, r, a.UID, timers); err != nil {
+		return render.App{}, err
+	}
+	// 旧経路を失わないように、全手順に成功したアプリだけ公開する。
+	if err := writeAppInfo(name, a, m); err != nil {
 		return render.App{}, err
 	}
 	return ra, nil

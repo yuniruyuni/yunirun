@@ -419,9 +419,9 @@ in
       description = "yunirun: アプリごとの資源使用を出す";
       wantedBy = [ "multi-user.target" ];
       after = [ "yunirun-converge.service" ];
-      path = [ pkg pkgs.systemd ];
+      path = [ cfg.package pkgs.systemd ];
       serviceConfig = {
-        ExecStart = "${pkg}/bin/yunirun usage";
+        ExecStart = "${cfg.package}/bin/yunirun usage";
         Restart = "always";
         RestartSec = "10s";
         # cgroup・台帳・収束結果・systemd の状態を読む。書くものは無い。
