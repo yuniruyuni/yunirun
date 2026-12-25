@@ -29,6 +29,8 @@ let
     # yunirun 本体が要るのは名前とリポジトリの対応だけ。認可は NixOS 側の
     # 仕事なので、principal は渡さない。
     apps = lib.mapAttrs (_: a: a.repo) cfg.apps;
+    nvidiaGPUs = lib.mapAttrs (_: a: a.nvidiaGPU)
+      (lib.filterAttrs (_: a: a.nvidiaGPU != null) cfg.apps);
   });
 
   # yunirun が実行時に呼ぶ外部コマンド。PATH をここで決めることで、
@@ -259,6 +261,11 @@ in
           repo = lib.mkOption {
             type = lib.types.str;
             description = "リポジトリ (owner/name)。image の取得元になる。";
+          };
+          nvidiaGPU = lib.mkOption {
+            type = lib.types.nullOr (lib.types.strMatching "GPU-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+            default = null;
+            description = "本体の両色だけに渡す NVIDIA CDI の物理 GPU UUID。デバイス権限は変更しない。";
           };
           principal = lib.mkOption {
             type = lib.types.str;

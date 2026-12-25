@@ -55,6 +55,9 @@ type Config struct {
 	// Apps はアプリ名からリポジトリ (owner/name) への対応。
 	Apps map[string]string `json:"apps"`
 
+	// NvidiaGPUs はホストだけが指定できる、アプリ本体用の物理 GPU UUID。
+	NvidiaGPUs map[string]string `json:"nvidiaGPUs,omitempty"`
+
 	// HomesDir はアプリのホームを置く場所。空なら既定値。
 	HomesDir string `json:"homesDir"`
 
@@ -97,6 +100,7 @@ type Config struct {
 }
 
 var (
+	gpuRE  = regexp.MustCompile(`^GPU-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	appRE  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	repoRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 )
@@ -135,6 +139,13 @@ func (c *Config) validate() error {
 	}
 	if c.StateDir == "" {
 		return fmt.Errorf("stateDir が空です")
+	}
+	assigned := make(map[string]bool)
+	for name, uuid := range c.NvidiaGPUs {
+		if _, ok := c.Apps[name]; !ok || !gpuRE.MatchString(uuid) || assigned[uuid] {
+			return fmt.Errorf("invalid or duplicate NVIDIA GPU assignment for %q", name)
+		}
+		assigned[uuid] = true
 	}
 	for name, repo := range c.Apps {
 		// アプリ名は Linux ユーザ名・DB 名・unit 名の元になる。ここを緩めると
