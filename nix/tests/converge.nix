@@ -13,6 +13,7 @@
 
 let
   haproxyImage = import ./haproxy-image.nix { inherit pkgs; };
+  gpuUUID = "GPU-01234567-89ab-cdef-0123-456789abcdef";
   appImage = pkgs.dockerTools.buildImage {
     name = "localhost/fixture";
     tag = "current";
@@ -20,7 +21,11 @@ let
       name = "fixture-root";
       paths = [ pkgs.busybox (pkgs.writeTextDir "www/ready" "serving") ];
     };
-    config.Cmd = [ "/bin/httpd" "-f" "-p" "3000" "-h" "/www" ];
+    # CDI の印が期待と異なる場合は ready にならない。
+    config.Cmd = [ "/bin/sh" "-ec" ''
+      test "$CDI_MARKER" = "$EXPECTED_CDI"
+      exec /bin/httpd -f -p 3000 -h /www
+    '' ];
   };
   # 外部レジストリのみ代替。タグ付け・unit・ヘルスチェックは実物を使う。
   registry = pkgs.writeShellScriptBin "podman" ''
@@ -81,6 +86,13 @@ pkgs.testers.runNixOSTest {
       };
     };
 
+    # 実 GPU は使わず、Podman が指定された CDI を解決したことを確認する。
+    environment.etc."cdi/fixture.json".text = builtins.toJSON {
+      cdiVersion = "0.5.0";
+      kind = "nvidia.com/gpu";
+      devices = [ { name = gpuUUID; containerEdits.env = [ "CDI_MARKER=alpha" ]; } ];
+    };
+
     services.yunirun = {
       enable = true;
       domain = "example.test";
@@ -91,6 +103,7 @@ pkgs.testers.runNixOSTest {
         # 認可先は必ず明示する。導出は無い。
         alpha = {
           repo = "example/alpha";
+          nvidiaGPU = gpuUUID;
           principal = "repo:example/alpha:ref:refs/heads/main";
         };
         # job に environment が付くと後半が変わり、sub claim を
@@ -301,7 +314,8 @@ pkgs.testers.runNixOSTest {
 
     def deploy(app, health="/ready"):
         uid = machine.succeed(f"id -u yunirun-{app}").strip()
-        payload = json.dumps({"manifest": json.dumps({"app": {"health": health}})})
+        env = {"EXPECTED_CDI": "alpha"} if app == "alpha" else {}
+        payload = json.dumps({"manifest": json.dumps({"app": {"health": health, "env": env}})})
         return (
             f"printf %s {shlex.quote(payload)} | systemd-run --uid {uid}"
             f" --setenv XDG_RUNTIME_DIR=/run/user/{uid}"

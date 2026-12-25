@@ -34,7 +34,8 @@ type App struct {
 	Manifest *manifest.Manifest
 	// LocalTag はコンテナが参照するローカルタグ。デプロイ時に実体を
 	// 付け替えるので、unit 自体は静的なまま中身だけ入れ替わる。
-	LocalTag string
+	LocalTag  string
+	NvidiaGPU string
 	// DBName と DBUser はアプリ本体が使う DB とロール。
 	DBName string
 	DBUser string
@@ -120,6 +121,10 @@ func ContainerUnit(a App, color string) string {
 	p("")
 	p("[Container]")
 	p("Image=%s", a.LocalTag)
+	if a.NvidiaGPU != "" {
+		// デバイスとドライバはホスト管理の CDI から一緒に注入する。
+		p("PodmanArgs=--device=nvidia.com/gpu=%s", a.NvidiaGPU)
+	}
 	p("PublishPort=127.0.0.1:%d:%d", a.Port(color), a.Manifest.App.Port)
 	p("Environment=PORT=%d", a.Manifest.App.Port)
 

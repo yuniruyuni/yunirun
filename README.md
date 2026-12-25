@@ -53,6 +53,27 @@ yunirun 本体が読む **`/etc/yunirun/config.json`**。後者に principal は
 }
 ```
 
+#### NVIDIA GPU（任意、ホスト管理）
+
+`services.yunirun.apps.example.nvidiaGPU = "GPU-01234567-89ab-cdef-0123-456789abcdef";`
+のように、実行先の CDI に登録済みの物理 UUID を 1 個だけ指定する。
+JSON では `"nvidiaGPUs": {"example": "GPU-…"}`。未指定ならデバイスを追加しない。
+同じ UUID を複数アプリに割り当てる指定、番号、all、パスは受け付けない。
+アプリ本体の blue/green は同じ GPU を共有する（VRAM の予約・分割はない）。
+DB、migration、定期処理、runner には追加しない。アプリの宣言からは指定できない。
+
+事前に **Podman が動く OS** で、管理者が管理する
+`nvidia.com/gpu=GPU-…` の CDI 定義（共通編集・hook を含む）と
+rootless ユーザの権限を確認する。VM 外の CDI は使えない。
+対象以外の GPU や広いホストマウントを含む定義は使わない。
+CUDA なら対象ノード、ctl、uvm、ドライバの libcuda.so.1、監視用の NVML と
+nvidia-smi がコンテナ内で利用できることを確かめる。これはホストのアクセス制御を
+代替しない。yunirun は権限・グループ・VM の割当を変更しない。
+
+CDI が解決できないとアプリの CPU 切り戻しより前に起動が失敗する。
+有効化・解除は設定変更後に対象を通常どおり再配備し、両色の入れ替えを確認する。
+解除時は入れ替えが済むまでホスト側の定義を残す。
+
 ### 2. yunirun が導出するもの
 
 uid/gid、ホストポート、unit 名、HAProxy backend 名、DB 名、ロール名、

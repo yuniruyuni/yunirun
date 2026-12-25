@@ -299,6 +299,7 @@ func convergeApp(ctx context.Context, r system.Runner, cfg *config.Config,
 		LocalTag: "localhost/" + name + ":current",
 	}
 
+	ra.NvidiaGPU = cfg.NvidiaGPUs[name]
 	if m.App.Database {
 		ra.DBName = names.Database
 		ra.DBUser = names.App

@@ -7,6 +7,26 @@ import (
 	"github.com/yuniruyuni/yunirun/internal/manifest"
 )
 
+func TestNvidiaGPUOnlyForAppColors(t *testing.T) {
+	a := sample()
+	if strings.Contains(ContainerUnit(a, "blue"), "--device") {
+		t.Fatal("unexpected default device")
+	}
+	a.NvidiaGPU = "GPU-01234567-89ab-cdef-0123-456789abcdef"
+	for _, color := range Colors {
+		got := ContainerUnit(a, color)
+		if !strings.Contains(got, "PodmanArgs=--device=nvidia.com/gpu="+a.NvidiaGPU+"\n") ||
+			!strings.Contains(got, "PodmanArgs=--tmpfs /tmp\n") {
+			t.Fatal(got)
+		}
+	}
+	for _, got := range []string{WorkloadUnit(a, "cleanup", WorkloadSpec{}), DBUnit(a, DBSpec{})} {
+		if strings.Contains(got, "--device") {
+			t.Fatal(got)
+		}
+	}
+}
+
 // 硬化は宣言しなくても全アプリに効く。外れると、どのアプリでも
 // コンテナの中の root がホストのアプリ uid の権限を一通り持つことになる。
 func TestHardeningIsAppliedByDefault(t *testing.T) {

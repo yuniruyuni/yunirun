@@ -5,6 +5,24 @@ import (
 	"testing"
 )
 
+func TestNvidiaGPUAssignments(t *testing.T) {
+	const uuid = "GPU-01234567-89ab-cdef-0123-456789abcdef"
+	cfg := Config{Domain: "example.test", StateDir: "/state", Apps: map[string]string{"a": "org/a", "b": "org/b"}}
+	for _, assignments := range []map[string]string{
+		{"other": uuid}, {"a": uuid, "b": uuid}, {"a": "all"}, {"a": "0"},
+		{"a": "/dev/nvidia0"}, {"a": uuid + "\nPodmanArgs=--privileged"},
+	} {
+		cfg.NvidiaGPUs = assignments
+		if cfg.validate() == nil {
+			t.Errorf("accepted %q", assignments)
+		}
+	}
+	cfg.NvidiaGPUs = map[string]string{"a": uuid}
+	if err := cfg.validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func parse(t *testing.T, s string) (*Config, error) {
 	t.Helper()
 	p := t.TempDir() + "/config.json"
